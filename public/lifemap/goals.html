@@ -1535,8 +1535,38 @@ document.querySelectorAll(".pmore").forEach(btn => {
     if (document.getElementById("lm-acct-css")) return;
     var s = document.createElement("style");
     s.id = "lm-acct-css";
-    s.textContent = ".topbar{position:relative;z-index:120}.lm-acct{position:relative;display:inline-flex;align-items:center;z-index:121}.lm-acct.open{z-index:130}.lm-acct .tlink{display:inline-flex!important;align-items:center;gap:4px;cursor:pointer}.lm-acct-menu{display:none;position:absolute;right:0;top:calc(100% + 6px);min-width:188px;background:#fff;border:1px solid #dbe2ea;border-radius:10px;box-shadow:0 12px 28px rgba(10,31,68,.16);padding:6px;z-index:250}.lm-acct.open .lm-acct-menu{display:block}.lm-acct-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:10px 12px;border-radius:8px;font:inherit;font-size:14px;font-weight:600;color:#003c8f;cursor:pointer}.lm-acct-menu button:hover{background:#eef3fa}.lm-acct-menu button.out{color:#b42318}";
+    s.textContent = [
+      ".topbar{position:relative;z-index:120}",
+      ".lm-acct{position:relative;display:inline-flex;align-items:center;z-index:121}",
+      ".lm-acct.open{z-index:130}",
+      ".lm-acct .tlink{display:inline-flex!important;align-items:center;gap:4px;cursor:pointer}",
+      ".lm-acct-menu{display:none;position:absolute;right:0;top:calc(100% + 6px);min-width:200px;background:#fff;border:1px solid #dbe2ea;border-radius:10px;box-shadow:0 12px 28px rgba(10,31,68,.16);padding:6px;z-index:250}",
+      ".lm-acct.open .lm-acct-menu{display:block}",
+      ".lm-acct-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:10px 12px;border-radius:8px;font:inherit;font-size:14px;font-weight:600;color:#003c8f;cursor:pointer}",
+      ".lm-acct-menu button:hover{background:#eef3fa}",
+      ".lm-acct-menu button.out{color:#b42318}",
+      "html[data-lm-theme='dark']{--paper:#0b1526;--ink:#e8eef8;--line:#2a3a55;--muted:#9aa7bd;--bar:#132033;--bar-line:#2a3a55}",
+      "html[data-lm-theme='dark'] body{background:var(--paper);color:var(--ink)}",
+      "html[data-lm-theme='dark'] .topbar{background:#111b2e}",
+      "html[data-lm-theme='dark'] .brand .name{color:var(--ink)}",
+      "html[data-lm-theme='dark'] .ptab{color:var(--muted)}",
+      "html[data-lm-theme='dark'] .ptab.on{background:var(--bar);color:var(--ink)}",
+      "html[data-lm-theme='dark'] .tlink{color:#8fb8ea}",
+      "html[data-lm-theme='dark'] .wall{background:linear-gradient(180deg,var(--paper),#101a2c)}",
+      "html[data-lm-theme='dark'] .support .panel,html[data-lm-theme='dark'] .preview,html[data-lm-theme='dark'] .inp{background:var(--paper);border-color:var(--line);color:var(--ink)}",
+      "html[data-lm-theme='dark'] .lm-acct-menu{background:#1a2438;border-color:#2a3a55;box-shadow:0 12px 28px rgba(0,0,0,.45)}",
+      "html[data-lm-theme='dark'] .lm-acct-menu button{color:#8fb8ea}",
+      "html[data-lm-theme='dark'] .lm-acct-menu button:hover{background:#243247}",
+      "html[data-lm-theme='dark'] .lm-acct-menu button.out{color:#f97171}"
+    ].join("");
     document.head.appendChild(s);
+  }
+
+  function setTheme(mode){
+    var dark = String(mode || "") === "dark";
+    document.documentElement.setAttribute("data-lm-theme", dark ? "dark" : "light");
+    var btn = document.querySelector('.lm-acct-menu [data-act="theme"]');
+    if (btn) btn.textContent = dark ? "Light mode" : "Dark mode";
   }
 
   function setAccount(label){
@@ -1555,7 +1585,7 @@ document.querySelectorAll(".pmore").forEach(btn => {
         wrap.appendChild(link);
         var menu = document.createElement("div");
         menu.className = "lm-acct-menu";
-        menu.innerHTML = '<button type="button" data-act="profile">Your profile</button><button type="button" data-act="privacy">Privacy &amp; Data</button><button type="button" data-act="logout" class="out">Log out</button>';
+        menu.innerHTML = '<button type="button" data-act="profile">Your profile</button><button type="button" data-act="growth">Growth Assumptions</button><button type="button" data-act="privacy">Privacy &amp; Data</button><button type="button" data-act="theme">Dark mode</button><button type="button" data-act="logout" class="out">Log out</button>';
         wrap.appendChild(menu);
         menu.addEventListener("click", function(e){
           var btn = e.target.closest("button");
@@ -1563,7 +1593,13 @@ document.querySelectorAll(".pmore").forEach(btn => {
           wrap.classList.remove("open");
           var act = btn.getAttribute("data-act");
           if (act === "profile") post("navigate", { path: "/profile" });
+          if (act === "growth") post("navigate", { path: "/growth-assumptions" });
           if (act === "privacy") post("navigate", { path: "/privacy-data" });
+          if (act === "theme") {
+            var next = document.documentElement.getAttribute("data-lm-theme") === "dark" ? "light" : "dark";
+            setTheme(next);
+            post("theme", { theme: next });
+          }
           if (act === "logout") post("logout");
         });
         link.addEventListener("click", function(e){
@@ -1574,9 +1610,15 @@ document.querySelectorAll(".pmore").forEach(btn => {
         document.addEventListener("click", function(ev){
           if (!wrap.contains(ev.target)) wrap.classList.remove("open");
         });
+      } else {
+        var menuEl = wrap.querySelector(".lm-acct-menu");
+        if (menuEl && menuEl.querySelectorAll("button").length < 5) {
+          menuEl.innerHTML = '<button type="button" data-act="profile">Your profile</button><button type="button" data-act="growth">Growth Assumptions</button><button type="button" data-act="privacy">Privacy &amp; Data</button><button type="button" data-act="theme">Dark mode</button><button type="button" data-act="logout" class="out">Log out</button>';
+        }
       }
       link.setAttribute("href", "#account");
       link.innerHTML = String(label).replace(/</g, "&lt;") + ' <span aria-hidden="true">▾</span>';
+      setTheme(document.documentElement.getAttribute("data-lm-theme") || "light");
     } else {
       if (wrap) {
         acts.insertBefore(link, wrap);
@@ -1737,6 +1779,7 @@ document.querySelectorAll(".pmore").forEach(btn => {
     getState: getState,
     setState: setState,
     setAccount: setAccount,
+    setTheme: setTheme,
     refresh: refresh,
     applyClassify: function(st){
       if (typeof applyExpenseClassify === "function") applyExpenseClassify(st);

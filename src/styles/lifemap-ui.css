@@ -1169,3 +1169,38 @@ textarea.lm-inp { min-height: 90px; resize: vertical; font-family: inherit; }
 .lm-inline-form .lm-inp { width: auto; min-width: 140px; }
 .lm-hint { margin: 6px 0 0; font-size: 13px; color: var(--lm-muted); }
 .lm-badge.warn { background: #fff6e6; color: #a8620a; }
+
+/* Dark mode — LifeMap chrome uses CSS variables; override hard-coded light surfaces */
+.dark .lm-topbar,
+.dark .lm-card,
+.dark .lm-modal,
+.dark .lm-legal,
+.dark .lm-grow-card,
+.dark .lm-field,
+.dark .lm-tblwrap {
+  background: var(--card, #111b2e);
+  color: var(--lm-ink);
+}
+.dark .lm-ghost:hover { background: #1a2438; color: var(--lm-navy); }
+.dark .lm-inp,
+.dark .lm-shell input,
+.dark .lm-shell select,
+.dark .lm-shell textarea {
+  background: var(--lm-paper);
+  color: var(--lm-ink);
+  border-color: var(--lm-line);
+}
+.dark .lm-tbl th {
+  background: var(--lm-bar);
+  color: var(--lm-muted);
+}
+.dark .lm-tbl td {
+  border-color: var(--lm-line);
+  color: var(--lm-ink);
+}
+.dark .lm-badge.warn { background: #3a2a12; color: #f0c674; }
+.dark .lm-modal-overlay { background: rgba(4, 10, 20, 0.72); }
+.dark .lm-tier2wrap {
+  background: linear-gradient(180deg, #132033, var(--lm-bar));
+  border-color: var(--lm-bar-line);
+}

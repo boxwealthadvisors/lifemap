@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 import AuthModal from './AuthModal'
 import { useAuth } from '../contexts/AuthContext'
@@ -9,6 +10,7 @@ import ApiService from '../services/api'
 
 export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
   const navigate = useNavigate()
+  const { theme, resolvedTheme, setTheme } = useTheme()
   const { user, isAuthenticated, logout, loading: authLoading, admin } = useAuth()
   const adminUser = useAdminUser()
   const isAdminMode = !!adminUser?.userId
@@ -28,11 +30,20 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
   const baseSrc = mockupSrc(page)
   const src = owned ? `${baseSrc}?owned=1` : baseSrc
   const displayName = accountLabel || user?.name || user?.email || 'Account'
+  const activeTheme = (resolvedTheme || theme || 'light') === 'dark' ? 'dark' : 'light'
   pageRef.current = page
 
   const api = () => iframeRef.current?.contentWindow?.__LIFEMAP__
   const syncOpts = isAdminMode ? { admin: true } : {}
   const hydrateRef = useRef(null)
+
+  const pushTheme = useCallback((mode = activeTheme) => {
+    try {
+      api()?.setTheme?.(mode === 'dark' ? 'dark' : 'light')
+    } catch {
+      /* iframe may not be ready */
+    }
+  }, [activeTheme])
 
   const hydrate = useCallback(async (userId) => {
     const bridge = api()
@@ -59,6 +70,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
       }
       if (state) bridge.setState(state)
       bridge.setAccount(displayName)
+      bridge.setTheme?.(activeTheme)
       hydratedRef.current = true
       setPlanReady(true)
     } catch (error) {
@@ -68,8 +80,13 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
       setPlanReady(true)
       console.error('Failed to hydrate mockup from API', error)
     }
-  }, [page, effectiveUserId, displayName, isAdminMode])
+  }, [page, effectiveUserId, displayName, isAdminMode, activeTheme])
   hydrateRef.current = hydrate
+
+  useEffect(() => {
+    if (!planReady) return
+    pushTheme(activeTheme)
+  }, [activeTheme, planReady, page, pushTheme])
 
   const persist = useCallback((state, quiet, userId) => {
     const pageAtCall = pageRef.current
@@ -246,6 +263,11 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
         })
         return
       }
+      if (data.type === 'theme') {
+        const next = data.payload?.theme === 'dark' ? 'dark' : 'light'
+        setTheme(next)
+        return
+      }
       if (data.type === 'auth') {
         if (isAdminMode) {
           if (onNavigate) onNavigate('/profile')
@@ -288,7 +310,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [hydrate, isAuthenticated, isAdminMode, logout, navigate, onNavigate, onExit, owned, page, persist, effectiveUserId])
+  }, [hydrate, isAuthenticated, isAdminMode, logout, navigate, onNavigate, onExit, owned, page, persist, effectiveUserId, setTheme])
 
   return (
     <div className={`lm-mockup-host${isAdminMode ? ' is-admin' : ''}`}>
