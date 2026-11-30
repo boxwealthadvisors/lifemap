@@ -30,20 +30,35 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
   const baseSrc = mockupSrc(page)
   const src = owned ? `${baseSrc}?owned=1` : baseSrc
   const displayName = accountLabel || user?.name || user?.email || 'Account'
-  const activeTheme = (resolvedTheme || theme || 'light') === 'dark' ? 'dark' : 'light'
+  const [themeReady, setThemeReady] = useState(false)
   pageRef.current = page
+
+  useEffect(() => {
+    setThemeReady(true)
+  }, [])
+
+  const activeTheme = !themeReady
+    ? null
+    : ((resolvedTheme || theme || 'light') === 'dark' ? 'dark' : 'light')
 
   const api = () => iframeRef.current?.contentWindow?.__LIFEMAP__
   const syncOpts = isAdminMode ? { admin: true } : {}
   const hydrateRef = useRef(null)
 
-  const pushTheme = useCallback((mode = activeTheme) => {
+  const pushTheme = useCallback((mode) => {
+    const next = mode === 'dark' ? 'dark' : 'light'
     try {
-      api()?.setTheme?.(mode === 'dark' ? 'dark' : 'light')
+      api()?.setTheme?.(next)
     } catch {
       /* iframe may not be ready */
     }
-  }, [activeTheme])
+  }, [])
+
+  const applyBridgeChrome = useCallback((bridge, themeMode = activeTheme) => {
+    if (!bridge) return
+    bridge.setAccount(displayName)
+    if (themeMode) bridge.setTheme?.(themeMode)
+  }, [displayName, activeTheme])
 
   const hydrate = useCallback(async (userId) => {
     const bridge = api()
@@ -53,10 +68,12 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
     if (!id) {
       hydratedRef.current = true
       appliedRef.current = true
+      applyBridgeChrome(bridge)
       if (gen === hydrateGenRef.current) setPlanReady(true)
       return
     }
     if (appliedRef.current) {
+      applyBridgeChrome(bridge)
       if (gen === hydrateGenRef.current) setPlanReady(true)
       return
     }
@@ -69,22 +86,22 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
         return
       }
       if (state) bridge.setState(state)
-      bridge.setAccount(displayName)
-      bridge.setTheme?.(activeTheme)
+      applyBridgeChrome(bridge)
       hydratedRef.current = true
       setPlanReady(true)
     } catch (error) {
       appliedRef.current = false
       if (gen !== hydrateGenRef.current) return
+      applyBridgeChrome(bridge)
       hydratedRef.current = true
       setPlanReady(true)
       console.error('Failed to hydrate mockup from API', error)
     }
-  }, [page, effectiveUserId, displayName, isAdminMode, activeTheme])
+  }, [page, effectiveUserId, isAdminMode, applyBridgeChrome])
   hydrateRef.current = hydrate
 
   useEffect(() => {
-    if (!planReady) return
+    if (!planReady || !activeTheme) return
     pushTheme(activeTheme)
   }, [activeTheme, planReady, page, pushTheme])
 
@@ -106,8 +123,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
       }
       try {
         await saveMockupState(pageAtCall, id, snapshot, syncOpts)
-        const bridge = api()
-        if (bridge) bridge.setAccount(displayName)
+        applyBridgeChrome(api())
         if (!quiet) toast.success('Plan saved')
       } catch (error) {
         console.error('Failed to save mockup', error)
@@ -116,7 +132,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
     })
     persistChainRef.current = job.catch(() => {})
     return job
-  }, [effectiveUserId, displayName, isAdminMode])
+  }, [effectiveUserId, isAdminMode, applyBridgeChrome])
 
   // Audit trail: a signed-in client opened their plan. Staff views are logged by ClientPlanView
   // (the server de-duplicates repeats, so page changes do not flood the log).
@@ -232,6 +248,10 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
 
       if (data.type === 'ready') {
         appliedRef.current = false
+        const mode = (resolvedTheme || theme || localStorage.getItem('theme') || 'light') === 'dark'
+          ? 'dark'
+          : 'light'
+        pushTheme(mode)
         if (!pendingSaveRef.current) hydrate()
         return
       }
@@ -310,7 +330,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [hydrate, isAuthenticated, isAdminMode, logout, navigate, onNavigate, onExit, owned, page, persist, effectiveUserId, setTheme])
+  }, [hydrate, isAuthenticated, isAdminMode, logout, navigate, onNavigate, onExit, owned, page, persist, effectiveUserId, setTheme, pushTheme, resolvedTheme, theme])
 
   return (
     <div className={`lm-mockup-host${isAdminMode ? ' is-admin' : ''}`}>

@@ -1154,26 +1154,42 @@ document.querySelectorAll(".pmore").forEach(btn => {
       ".lm-acct-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:10px 12px;border-radius:8px;font:inherit;font-size:14px;font-weight:600;color:#003c8f;cursor:pointer}",
       ".lm-acct-menu button:hover{background:#eef3fa}",
       ".lm-acct-menu button.out{color:#b42318}",
-      "html[data-lm-theme='dark']{--paper:#0b1526;--ink:#e8eef8;--line:#2a3a55;--muted:#9aa7bd;--bar:#132033;--bar-line:#2a3a55}",
-      "html[data-lm-theme='dark'] body{background:var(--paper);color:var(--ink)}",
+      /* Keep --ink/--navy unchanged: mockups use them as dark surfaces (hero), not only text */
+      "html[data-lm-theme='dark']{--paper:#0b1526;--line:#2a3a55;--muted:#a9b6cc;--bar:#132033;--bar-line:#2a3a55;--slate:#8b98b0}",
+      "html[data-lm-theme='dark'] body{background:var(--paper);color:#e8eef8}",
       "html[data-lm-theme='dark'] .topbar{background:#111b2e}",
-      "html[data-lm-theme='dark'] .brand .name{color:var(--ink)}",
-      "html[data-lm-theme='dark'] .ptab{color:var(--muted)}",
-      "html[data-lm-theme='dark'] .ptab.on{background:var(--bar);color:var(--ink)}",
+      "html[data-lm-theme='dark'] .brand .name{color:#e8eef8}",
+      "html[data-lm-theme='dark'] .ptab{color:#a9b6cc}",
+      "html[data-lm-theme='dark'] .ptab.on{background:var(--bar);color:#e8eef8}",
       "html[data-lm-theme='dark'] .tlink{color:#8fb8ea}",
-      "html[data-lm-theme='dark'] .wall{background:linear-gradient(180deg,var(--paper),#101a2c)}",
-      "html[data-lm-theme='dark'] .support .panel,html[data-lm-theme='dark'] .preview,html[data-lm-theme='dark'] .inp{background:var(--paper);border-color:var(--line);color:var(--ink)}",
+      "html[data-lm-theme='dark'] .wall{background:linear-gradient(180deg,#0b1526,#101a2c)}",
+      "html[data-lm-theme='dark'] .card,html[data-lm-theme='dark'] .support,html[data-lm-theme='dark'] .preview{background:#111b2e;border-color:var(--line);color:#e8eef8}",
+      "html[data-lm-theme='dark'] .support .panel{background:#132033;border-color:var(--line)}",
+      "html[data-lm-theme='dark'] .support .nm,html[data-lm-theme='dark'] .support .dcenter .v,html[data-lm-theme='dark'] .support .ratio .big,html[data-lm-theme='dark'] .f label b{color:#e8eef8}",
+      "html[data-lm-theme='dark'] .support .dleg .li:hover,html[data-lm-theme='dark'] .support .ratio{background:#1a2438;border-color:var(--line)}",
+      "html[data-lm-theme='dark'] .inp,html[data-lm-theme='dark'] .cell{background:#132033;border-color:var(--line);color:#e8eef8}",
+      "html[data-lm-theme='dark'] .tbl th{background:var(--bar);color:#a9b6cc}",
+      "html[data-lm-theme='dark'] .tbl td{color:#e8eef8;border-color:var(--line)}",
       "html[data-lm-theme='dark'] .lm-acct-menu{background:#1a2438;border-color:#2a3a55;box-shadow:0 12px 28px rgba(0,0,0,.45)}",
-      "html[data-lm-theme='dark'] .lm-acct-menu button{color:#8fb8ea}",
+      "html[data-lm-theme='dark'] .lm-acct-menu button{color:#c5d7f2!important}",
       "html[data-lm-theme='dark'] .lm-acct-menu button:hover{background:#243247}",
-      "html[data-lm-theme='dark'] .lm-acct-menu button.out{color:#f97171}"
+      "html[data-lm-theme='dark'] .lm-acct-menu button.out{color:#f97171!important}"
     ].join("");
     document.head.appendChild(s);
+  }
+
+  function readStoredTheme(){
+    try {
+      var t = localStorage.getItem("theme");
+      if (t === "dark" || t === "light") return t;
+    } catch (e) {}
+    return document.documentElement.getAttribute("data-lm-theme") || "light";
   }
 
   function setTheme(mode){
     var dark = String(mode || "") === "dark";
     document.documentElement.setAttribute("data-lm-theme", dark ? "dark" : "light");
+    try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch (e) {}
     var btn = document.querySelector('.lm-acct-menu [data-act="theme"]');
     if (btn) btn.textContent = dark ? "Light mode" : "Dark mode";
   }
@@ -1227,7 +1243,9 @@ document.querySelectorAll(".pmore").forEach(btn => {
       }
       link.setAttribute("href", "#account");
       link.innerHTML = String(label).replace(/</g, "&lt;") + ' <span aria-hidden="true">▾</span>';
-      setTheme(document.documentElement.getAttribute("data-lm-theme") || "light");
+      // Do not reset theme here — parent / localStorage owns it. Only refresh the label.
+      var btn = document.querySelector('.lm-acct-menu [data-act="theme"]');
+      if (btn) btn.textContent = readStoredTheme() === "dark" ? "Light mode" : "Dark mode";
     } else {
       if (wrap) {
         acts.insertBefore(link, wrap);
@@ -1394,6 +1412,8 @@ document.querySelectorAll(".pmore").forEach(btn => {
       if (typeof applyExpenseClassify === "function") applyExpenseClassify(st);
     }
   };
+  ensureAcctCss();
+  setTheme(readStoredTheme());
   blankOwned();
   post("ready", getState());
 })();
