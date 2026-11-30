@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button.jsx';
 import { Input } from '@/components/ui/input.jsx';
 import { Label } from '@/components/ui/label.jsx';
@@ -17,6 +17,8 @@ const mutedStyle = { margin: '6px 0 0', fontSize: 13, color: 'var(--muted, #5b6b
 const centerStyle = { margin: '4px 0 0', fontSize: 14, textAlign: 'center' };
 
 const emptySignup = { name: '', email: '', password: '', confirm: '', otp: '', consent: false };
+const emptyLogin = { identifier: '', password: '' };
+const emptyChallenge = { pendingToken: '', challengeEmail: '', role: '' };
 
 const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }) => {
   const { login, verifyLogin, resendLoginOtp, register, requestOtp, error, loading, clearError } = useAuth();
@@ -28,8 +30,8 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
   const [otpSent, setOtpSent] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [devCode, setDevCode] = useState('');
-  const [loginForm, setLoginForm] = useState({ identifier: '', password: '' });
-  const [challenge, setChallenge] = useState({ pendingToken: '', challengeEmail: '', role: '' });
+  const [loginForm, setLoginForm] = useState(emptyLogin);
+  const [challenge, setChallenge] = useState(emptyChallenge);
   const [loginOtp, setLoginOtp] = useState('');
   const [resending, setResending] = useState(false);
   const [signupForm, setSignupForm] = useState(emptySignup);
@@ -38,6 +40,8 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
   const [forgotMessage, setForgotMessage] = useState('');
   const [localError, setLocalError] = useState('');
   const [notice, setNotice] = useState('');
+  // Blocks password-manager autofill from submitting the form as soon as the modal opens
+  const submitArmedRef = useRef(false);
 
   const open = controlled ? isOpen : internalOpen;
 
@@ -48,9 +52,24 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
     setForgotMessage('');
     setLocalError('');
     setNotice('');
+    submitArmedRef.current = false;
+  };
+
+  const resetAllForms = () => {
+    resetTransient();
+    setLoginForm(emptyLogin);
+    setSignupForm(emptySignup);
+    setForgotId('');
+    setChallenge(emptyChallenge);
+    submitArmedRef.current = false;
+  };
+
+  const armSubmit = () => {
+    submitArmedRef.current = true;
   };
 
   const close = () => {
+    resetAllForms();
     if (onClose) onClose();
     if (!controlled) setInternalOpen(false);
   };
@@ -58,26 +77,26 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
   const switchMode = (next) => {
     clearError();
     resetTransient();
-    if (next !== 'loginOtp') setChallenge({ pendingToken: '', challengeEmail: '', role: '' });
+    if (next !== 'loginOtp') setChallenge(emptyChallenge);
     setMode(next);
+  };
+
+  const prepareOpen = (tab) => {
+    clearError();
+    resetAllForms();
+    setMode(modeFromTab(tab || 'signin'));
   };
 
   useEffect(() => {
     if (!controlled) return;
-    if (isOpen) {
-      setMode(modeFromTab(initialMode || defaultTab || 'signin'));
-      resetTransient();
-    }
+    if (isOpen) prepareOpen(initialMode || defaultTab || 'signin');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, isOpen, initialMode, defaultTab]);
 
   useEffect(() => {
     if (controlled) return undefined;
     const handler = (event) => {
-      const tab = event?.detail?.tab || 'signin';
-      setMode(modeFromTab(tab));
-      resetTransient();
-      clearError();
+      prepareOpen(event?.detail?.tab || 'signin');
       setInternalOpen(true);
     };
     window.addEventListener('openAuthModal', handler);
@@ -89,12 +108,13 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
     if (controlled) return;
     const params = new URLSearchParams(location.search);
     if (params.get('signup')) {
-      setMode('signup');
+      prepareOpen('signup');
       setInternalOpen(true);
     } else if (params.get('signin')) {
-      setMode('signin');
+      prepareOpen('signin');
       setInternalOpen(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, location.search]);
 
   // Shared by the password-only path and the OTP step
@@ -115,6 +135,9 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
+    // Ignore autofill / programmatic submits — only proceed after an explicit Sign in click or Enter
+    if (!submitArmedRef.current) return;
+    submitArmedRef.current = false;
     setLocalError('');
     try {
       const response = await login(loginForm);
@@ -139,10 +162,12 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
 
   const handleLoginOtpSubmit = async (e) => {
     e.preventDefault();
+    if (!submitArmedRef.current) return;
+    submitArmedRef.current = false;
     setLocalError('');
     try {
       const response = await verifyLogin(challenge.pendingToken, loginOtp);
-      setChallenge({ pendingToken: '', challengeEmail: '', role: '' });
+      setChallenge(emptyChallenge);
       setLoginOtp('');
       await finishSignIn(response);
     } catch {
@@ -304,18 +329,29 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
         )}
 
         {mode === 'signin' && (
-          <form onSubmit={handleLoginSubmit} className="stack">
+          <form
+            onSubmit={handleLoginSubmit}
+            className="stack"
+            autoComplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+          >
             <div>
               <Label htmlFor="login-identifier">Email or username</Label>
               <Input
                 id="login-identifier"
                 className="lm-inp"
                 type="text"
+                name="lifemap-identifier"
                 placeholder="Email or username"
                 value={loginForm.identifier}
                 onChange={(e) => handleLoginChange('identifier', e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') armSubmit(); }}
                 required
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
             </div>
             <div>
@@ -324,9 +360,11 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
                 id="login-password"
                 className="lm-inp"
                 type="password"
+                name="lifemap-password"
                 placeholder="Enter password"
                 value={loginForm.password}
                 onChange={(e) => handleLoginChange('password', e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') armSubmit(); }}
                 required
                 autoComplete="current-password"
               />
@@ -336,7 +374,13 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
                 </button>
               </p>
             </div>
-            <Button type="submit" className="lm-btn" style={{ width: '100%', justifyContent: 'center' }} disabled={loading}>
+            <Button
+              type="submit"
+              className="lm-btn"
+              style={{ width: '100%', justifyContent: 'center' }}
+              disabled={loading}
+              onClick={armSubmit}
+            >
               {loading ? 'Signing in…' : 'Sign in'}
             </Button>
             <p style={centerStyle}>
@@ -349,7 +393,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
         )}
 
         {mode === 'loginOtp' && (
-          <form onSubmit={handleLoginOtpSubmit} className="stack">
+          <form onSubmit={handleLoginOtpSubmit} className="stack" autoComplete="off">
             <div>
               <Label htmlFor="login-otp">Sign-in code</Label>
               <Input
@@ -361,6 +405,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
                 placeholder="6-digit code"
                 value={loginOtp}
                 onChange={(e) => { setLoginOtp(e.target.value.replace(/\D/g, '').slice(0, 6)); clearError(); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') armSubmit(); }}
                 required
                 minLength={6}
                 maxLength={6}
@@ -378,6 +423,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
               className="lm-btn"
               style={{ width: '100%', justifyContent: 'center' }}
               disabled={loading || loginOtp.length !== 6}
+              onClick={armSubmit}
             >
               {loading ? 'Verifying…' : 'Verify and sign in'}
             </Button>
