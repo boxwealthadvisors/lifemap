@@ -29,8 +29,9 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
   const [planReady, setPlanReady] = useState(false)
   const baseSrc = mockupSrc(page)
   const src = owned ? `${baseSrc}?owned=1` : baseSrc
-  const displayName = accountLabel || user?.name || user?.email || 'Account'
+  const displayName = accountLabel || user?.name || user?.email || null
   const [themeReady, setThemeReady] = useState(false)
+  const loggingOutRef = useRef(false)
   pageRef.current = page
 
   useEffect(() => {
@@ -56,19 +57,33 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
 
   const applyBridgeChrome = useCallback((bridge, themeMode = activeTheme) => {
     if (!bridge) return
-    bridge.setAccount(displayName)
+    if (loggingOutRef.current || (!isAuthenticated && !isAdminMode)) {
+      bridge.setAccount(null)
+    } else if (displayName) {
+      bridge.setAccount(displayName)
+    } else if (isAdminMode) {
+      bridge.setAccount(accountLabel || 'Client')
+    } else {
+      // Signed in but name/email not loaded yet — keep Sign in until we have a real label
+      bridge.setAccount(null)
+    }
     if (themeMode) bridge.setTheme?.(themeMode)
-  }, [displayName, activeTheme])
+  }, [displayName, activeTheme, isAuthenticated, isAdminMode, accountLabel])
 
   const hydrate = useCallback(async (userId) => {
     const bridge = api()
     if (!bridge) return
+    if (loggingOutRef.current) {
+      bridge.setAccount(null)
+      return
+    }
     const id = userId || effectiveUserId
     const gen = hydrateGenRef.current
     if (!id) {
       hydratedRef.current = true
       appliedRef.current = true
-      applyBridgeChrome(bridge)
+      bridge.setAccount(null)
+      if (themeReady && activeTheme) bridge.setTheme?.(activeTheme)
       if (gen === hydrateGenRef.current) setPlanReady(true)
       return
     }
@@ -85,6 +100,10 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
         appliedRef.current = false
         return
       }
+      if (loggingOutRef.current) {
+        bridge.setAccount(null)
+        return
+      }
       if (state) bridge.setState(state)
       applyBridgeChrome(bridge)
       hydratedRef.current = true
@@ -97,7 +116,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
       setPlanReady(true)
       console.error('Failed to hydrate mockup from API', error)
     }
-  }, [page, effectiveUserId, isAdminMode, applyBridgeChrome])
+  }, [page, effectiveUserId, isAdminMode, applyBridgeChrome, themeReady, activeTheme])
   hydrateRef.current = hydrate
 
   useEffect(() => {
@@ -162,7 +181,7 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
 
   useEffect(() => {
     const recover = () => {
-      if (document.hidden) return
+      if (document.hidden || loggingOutRef.current) return
       const frame = iframeRef.current
       if (!frame) return
       try {
@@ -190,8 +209,12 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
   }, [])
 
   useEffect(() => {
-    if (!isAuthenticated && !isAdminMode) api()?.setAccount(null)
-  }, [isAuthenticated, isAdminMode])
+    if (loggingOutRef.current || (!isAuthenticated && !isAdminMode)) {
+      api()?.setAccount(null)
+    } else if (displayName) {
+      api()?.setAccount(displayName)
+    }
+  }, [isAuthenticated, isAdminMode, displayName])
 
   useEffect(() => {
     if (authLoading || isAdminMode) return
@@ -277,10 +300,14 @@ export default function MockupHost({ page, accountLabel, onNavigate, onExit }) {
           onExit()
           return
         }
-        logout().finally(() => {
-          api()?.setAccount(null)
-          window.location.assign('/')
-        })
+        loggingOutRef.current = true
+        try { api()?.setAccount(null) } catch { /* ignore */ }
+        logout()
+          .catch(() => { /* local clear already done */ })
+          .finally(() => {
+            try { api()?.setAccount(null) } catch { /* ignore */ }
+            window.location.replace('/')
+          })
         return
       }
       if (data.type === 'theme') {

@@ -141,13 +141,13 @@ export default function Shell({ children, adminMode = false, activeSection, onSe
   }, [location.pathname, activeSection, children])
 
   const handleLogout = async () => {
-    if (adminMode && admin) {
-      await adminLogout()
-      window.location.href = '/'
-    } else {
-      await logout()
-      window.location.assign('/')
+    try {
+      if (adminMode && admin) await adminLogout()
+      else await logout()
+    } catch {
+      /* local session already cleared */
     }
+    window.location.replace('/')
   }
 
   const openAuth = (tab) => {
