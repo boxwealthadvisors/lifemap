@@ -350,8 +350,9 @@ a{color:inherit} button,input,select{font-family:var(--font)}
 .g-loans .rowhead,.g-loans .row{grid-template-columns:1.5fr 1fr 1fr}
 /* The public calculator collects principal only. Account holders use the loan register. */
 #guest-loans{padding-top:20px; color:var(--ink); --loan-blue:var(--navy); --loan-text:#485f80; --loan-tint:#eef5fc; --loan-error:#ae332a}
-.loan-start{display:grid; grid-template-columns:minmax(235px, .85fr) 1.55fr; gap:clamp(24px,4vw,62px); align-items:center}
-.loan-start label{display:block; font-size:14px; font-weight:700; margin-bottom:6px}
+.loan-start{display:grid; grid-template-columns:minmax(300px, .9fr) minmax(0,1.4fr); gap:6px 24px; align-items:center}
+.loan-start label,.loan-guide,#loan-total-error{grid-column:1/-1}
+.loan-start label{font-size:14px; font-weight:700}
 .loan-money{position:relative; min-width:0}
 .loan-money > span{position:absolute; left:13px; top:50%; transform:translateY(-50%); color:var(--loan-text); pointer-events:none}
 #guest-loans .loan-money input{padding-left:30px; text-align:right}
@@ -364,10 +365,10 @@ a{color:inherit} button,input,select{font-family:var(--font)}
 .loan-action{border:none; border-radius:8px; color:white; background:var(--navy); cursor:pointer; font-weight:700; font-size:14px; height:44px; padding:0 14px}
 .loan-action:hover{background:#0755aa}
 #loan-apply{position:absolute; right:6px; top:6px; width:40px; height:40px; padding:0; display:grid; place-items:center}
-.loan-guide{display:grid; gap:8px; list-style:none; padding:0; margin:0; font-size:14px; line-height:1.45; color:var(--loan-text); counter-reset:guide}
-.loan-guide li{display:flex; align-items:baseline; gap:10px}
-.loan-guide li::before{content:counter(guide); counter-increment:guide; flex:0 0 21px; text-align:center; line-height:21px; font-size:12px; font-weight:750; background:var(--bar); color:#096c61; border-radius:50%}
-.loan-guide b{color:var(--ink)}
+.loan-guide{margin:0; font-size:14px; line-height:1.45; color:var(--loan-text)}
+.loan-words{display:block; color:#096c61; font-size:17px; font-weight:650; line-height:1.4}
+.loan-words:empty{display:none}
+#loan-principal-words{margin:6px 108px 0 0; text-align:right; font-size:14px}
 .loan-breakdown{margin-top:22px; padding-top:17px; border-top:2px dotted #c5d2e4}
 .loan-grid{display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 96px; align-items:center; gap:12px}
 .loan-cols{color:var(--loan-text); font-size:12px; font-weight:650; letter-spacing:.045em; text-transform:uppercase; padding-bottom:7px}
@@ -389,9 +390,11 @@ a{color:inherit} button,input,select{font-family:var(--font)}
 .loan-help{margin:10px 0 0; color:var(--loan-text); font-size:13px}
 html[data-lm-theme=dark] #g-loans.is-guest{background:#111b2e}
 html[data-lm-theme=dark] #guest-loans{color:#e8eef8; --loan-blue:#a6ccff; --loan-text:#c3d3ea; --loan-tint:#172d4a; --loan-error:#ffafa9}
-html[data-lm-theme=dark] .loan-guide li::before,html[data-lm-theme=dark] .loan-guide b{color:var(--teal)}
+html[data-lm-theme=dark] .loan-words{color:var(--teal)}
 @media(max-width:760px){
-  .loan-start{grid-template-columns:1fr; gap:15px}
+  .loan-start{grid-template-columns:minmax(0,1fr)}
+  .loan-words{font-size:15px}
+  #loan-principal-words{margin-right:0; text-align:left}
   #g-loans.is-guest > summary{padding:14px 12px 14px 16px; gap:8px}
   #g-loans.is-guest .gnum{width:auto}
   #g-loans.is-guest .gline{gap:4px; flex-wrap:nowrap}
@@ -735,21 +738,17 @@ footer a{color:#c3d3ea; text-decoration:none} footer a:hover{color:#fff}
       <template id="guest-loan-template">
         <div class="gbody" id="guest-loans">
           <div class="loan-start">
-            <div>
-              <label for="loan-total">Total loan amount</label>
-              <div class="loan-money">
-                <span aria-hidden="true">₹</span>
-                <input class="inp" id="loan-total" type="text" inputmode="decimal" enterkeyhint="done" placeholder="0" autocomplete="off" aria-describedby="loan-guide loan-total-error">
-                <button type="button" id="loan-apply" class="loan-action" aria-label="Apply total" title="Apply total (Enter)">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>
-                </button>
-              </div>
-              <div id="loan-total-error" class="loan-error" role="alert"></div>
+            <label for="loan-total">Total loan amount</label>
+            <div class="loan-money">
+              <span aria-hidden="true">₹</span>
+              <input class="inp" id="loan-total" type="text" inputmode="decimal" enterkeyhint="done" placeholder="0" autocomplete="off" aria-describedby="loan-guide loan-total-words loan-total-error">
+              <button type="button" id="loan-apply" class="loan-action" aria-label="Apply total" title="Apply total (Enter)">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>
+              </button>
             </div>
-            <ol class="loan-guide" id="loan-guide">
-              <li><span>Estimate your <b>current outstanding principal</b>. Leave out future interest.</span></li>
-              <li><span>Include <b>all loans</b>, such as home, car, personal and education loans, plus credit card balances.</span></li>
-            </ol>
+            <output for="loan-total" id="loan-total-words" class="loan-words" aria-live="polite" aria-atomic="true"></output>
+            <p class="loan-guide" id="loan-guide">Total of estimated current outstanding principal across all loans.</p>
+            <div id="loan-total-error" class="loan-error" role="alert"></div>
           </div>
           <div id="loan-breakdown" class="loan-breakdown" hidden>
             <div class="loan-grid loan-cols"><span>Loan type</span><span>Outstanding principal</span></div>
@@ -768,10 +767,11 @@ footer a{color:#c3d3ea; text-decoration:none} footer a:hover{color:#fff}
               </datalist>
               <div class="loan-money">
                 <span aria-hidden="true">₹</span>
-                <input class="inp" id="loan-principal" type="text" inputmode="decimal" enterkeyhint="done" placeholder="Amount" aria-label="Outstanding principal" aria-describedby="loan-item-error">
+                <input class="inp" id="loan-principal" type="text" inputmode="decimal" enterkeyhint="done" placeholder="Amount" aria-label="Outstanding principal" aria-describedby="loan-principal-words loan-item-error">
               </div>
               <button type="submit" class="loan-action" id="loan-add">+ Add</button>
             </form>
+            <output for="loan-principal" id="loan-principal-words" class="loan-words" aria-live="polite" aria-atomic="true"></output>
             <button type="button" class="loan-cancel" id="loan-cancel" hidden>Cancel edit</button>
             <div id="loan-item-error" class="loan-error" role="alert"></div>
             <p class="loan-help">Each loan reduces the balance in Others. This estimate affects net worth only. Your entries stay in this tab and clear on sign-in.</p>
@@ -1679,16 +1679,79 @@ function setupGuestLoans(){
   const money = value => "₹" + rupees(value);
   let editing = -1;
 
-  // The generic plan autosave would prompt a visitor to sign in on every blur.
-  for(const event of ["input","change","focusout"]){
+  // Bypass the shared autosave and move-to-end handlers for these guest inputs.
+  for(const event of ["input","change","focusout","focusin","mouseup"]){
     $("guest-loans").addEventListener(event, e => e.stopPropagation());
   }
+  const small = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+  const tens = ["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+  const units = [[10000000,"crore"],[100000,"lakh"],[1000,"thousand"],[100,"hundred"]];
+  function inWords(n){
+    if(n < 20) return small[n];
+    if(n < 100) return tens[Math.floor(n/10)] + (n%10 ? "-" + small[n%10] : "");
+    const [scale,unit] = units.find(([scale]) => n >= scale);
+    const rest = n % scale;
+    return inWords(Math.floor(n/scale)) + " " + unit +
+      (rest ? (rest < 100 ? " and " : " ") + inWords(rest) : "");
+  }
+  function moneyInWords(value){
+    const whole = Math.floor(value/100), fraction = value%100;
+    const parts = [];
+    if(whole || !fraction) parts.push(inWords(whole) + (whole === 1 ? " rupee" : " rupees"));
+    if(fraction) parts.push(inWords(fraction) + (fraction === 1 ? " paisa" : " paise"));
+    const words = parts.join(" and ");
+    return words[0].toUpperCase() + words.slice(1);
+  }
+  // Use the same integer paise for the live readout and the committed balance.
   function parseAmount(input){
     const raw = input.value.trim().replace(/^₹\s*/, "");
-    if(!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(raw)) return null;
+    if(!/^(?:\d[\d,]*(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw)) return null;
     const [whole, fraction=""] = raw.replaceAll(",", "").split(".");
     const value = Number(whole)*100 + Number(fraction.padEnd(2,"0"));
     return valid(value) ? value : null;
+  }
+  function updateWords(input, value){
+    $(input.id+"-words").textContent = value === null ? "" : moneyInWords(value);
+    if(input === total) $("v-loans").textContent = value === null ? "—" : fmt(value/100);
+  }
+  function setAmount(input, value){
+    input.value = value === null ? "" : rupees(value);
+    updateWords(input, value);
+  }
+  function formatTyping(input){
+    const value = parseAmount(input);
+    updateWords(input, value);
+    input.removeAttribute("aria-invalid");
+    $(input === total ? "loan-total-error" : "loan-item-error").textContent = "";
+    if(value === null) return;
+    // Preserve a trailing decimal point or zero while the visitor is typing paise.
+    const raw = input.value;
+    const fraction = raw.trim().match(/\.\d*$/)?.[0] || "";
+    const formatted = Math.floor(value/100).toLocaleString("en-IN") + fraction;
+    if(formatted === raw) return;
+    // Anchor the caret to the digits on its right, independent of new separators.
+    let right = raw.slice(input.selectionStart).replace(/[₹,\s]/g,"").length;
+    let caret = formatted.length;
+    while(caret && right){
+      caret--;
+      if(formatted[caret] !== ",") right--;
+    }
+    if(formatted[caret-1] === ",") caret--;
+    input.value = formatted;
+    input.setSelectionRange(caret,caret);
+  }
+  for(const input of [total,amount]){
+    input.addEventListener("beforeinput", e => {
+      const pos = input.selectionStart;
+      if(e.isComposing || pos !== input.selectionEnd) return;
+      // Deleting at a comma should remove the neighbouring digit in one keystroke.
+      if(e.inputType === "deleteContentBackward" && input.value[pos-1] === ",")
+        input.setSelectionRange(pos-1,pos-1);
+      if(e.inputType === "deleteContentForward" && input.value[pos] === ",")
+        input.setSelectionRange(pos+1,pos+1);
+    });
+    input.addEventListener("input", e => { if(!e.isComposing) formatTyping(input); });
+    input.addEventListener("compositionend", () => formatTyping(input));
   }
   function readDraft(){
     try {
@@ -1698,13 +1761,14 @@ function setupGuestLoans(){
           valid(item.amount) && item.amount > 0) && sumItems(data.items) <= data.total){
         draft.total = data.total;
         draft.items = data.items;
-        total.value = rupees(draft.total);
+        setAmount(total,draft.total);
       }
     } catch { /* Storage may be disabled. Editing still works in this page. */ }
   }
   function resetEditor(){
     editing = -1;
-    name.value = amount.value = "";
+    name.value = "";
+    setAmount(amount,null);
     $("loan-add").textContent = "+ Add";
     $("loan-cancel").hidden = true;
     $("loan-item-error").textContent = "";
@@ -1729,7 +1793,7 @@ function setupGuestLoans(){
         resetEditor();
         editing = i;
         name.value = item.name;
-        amount.value = rupees(item.amount);
+        setAmount(amount,item.amount);
         $("loan-add").textContent = "Update";
         $("loan-cancel").hidden = false;
         name.focus();
@@ -1759,7 +1823,7 @@ function setupGuestLoans(){
     $("loan-total-error").textContent = error;
     total.setAttribute("aria-invalid", String(!!error));
     if(error) return false;
-    total.value = rupees(value);
+    setAmount(total,value);
     if(value !== draft.total){
       draft.total = value;
       if(!value) resetEditor();
@@ -1771,7 +1835,7 @@ function setupGuestLoans(){
   total.addEventListener("blur", () => {
     if(total.value.trim()) applyTotal();
     else {
-      total.value = draft.total ? rupees(draft.total) : "";
+      setAmount(total,draft.total || null);
       $("loan-total-error").textContent = "";
       total.removeAttribute("aria-invalid");
     }
@@ -1783,9 +1847,6 @@ function setupGuestLoans(){
     }
   });
   $("loan-apply").onclick = () => { if(!applyTotal()) total.focus(); };
-  for(const input of [total,amount]){
-    input.onfocus = () => input.select();
-  }
   $("loan-cancel").onclick = resetEditor;
   $("loan-entry").onsubmit = e => {
     e.preventDefault();
