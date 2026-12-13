@@ -93,7 +93,8 @@ function BrandMark({ to = '/' }) {
   )
 }
 
-export default function Shell({ children, adminMode = false, activeSection, onSectionChange, adminUserName, userName, onBack }) {
+const NO_SECTIONS = []
+export default function Shell({ children, adminMode = false, activeSection, onSectionChange, adminUserName, userName, onBack, loanWorkspace = false }) {
   const location = useLocation()
   const navigate = useNavigate()
   const { user, admin, logout, adminLogout } = useAuth()
@@ -103,12 +104,12 @@ export default function Shell({ children, adminMode = false, activeSection, onSe
   const [activeStab, setActiveStab] = useState('')
 
   const isMainPage = adminMode ? activeSection === 'dashboard' : location.pathname === '/'
-  const hideExtraChrome = adminMode
+  const hideExtraChrome = loanWorkspace || (adminMode
     ? ['insurance', 'profile'].includes(activeSection)
-    : ['/profile', '/growth-assumptions', '/insurance', '/privacy-data'].includes(location.pathname)
+    : ['/profile', '/growth-assumptions', '/insurance', '/privacy-data'].includes(location.pathname))
   const shouldShowChart = !isMainPage && isChartVisible && !hideExtraChrome
 
-  const sections = adminMode
+  const sections = loanWorkspace ? NO_SECTIONS : adminMode
     ? (ADMIN_SECTIONS[activeSection] || [])
     : (PAGE_SECTIONS[location.pathname] || [])
 
