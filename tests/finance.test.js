@@ -113,3 +113,17 @@ test('released assets, joint shares, separate entities and plan exclusions', () 
   assert.equal(project({...home,type:'Personal overdraft'},ctx).status,'unsupported')
 })
 
+test('in-progress dated edits with missing dates do not break the record preview', () => {
+  for (const key of ['rates','charges','prepayments','disbursements']) {
+    const r=project({...home,[key]:[{date:today,amount:5,rate:12},{}]},ctx)
+    assert.equal(r.status,'incomplete')
+  }
+  const r=run({disbursed:150000,originalTenure:24,startDate:'2025-01-31',
+    collateral:[{value:150000,originalValue:300000,limit:70}], payments:[{date:today,principal:25000,prepayment:5000,fees:120}]})
+  assert.equal(r.lastPaymentAmount,30120)
+  assert.equal(r.principalRepaidPct,20)
+  assert.equal(r.tenureCompletedPct,50)
+  assert.equal(r.originalLtv,50)
+  assert.equal(r.marginShortfall,15000)
+  assert.equal(r.instalmentsRemaining,12)
+})

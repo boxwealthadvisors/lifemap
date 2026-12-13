@@ -1,4 +1,4 @@
-import { amount, annualRate, cash, days, iso, months, periods, rate, ratio, recordDate, regularPayment, retirement, step, sum } from './common.js'
+import { amount, annualRate, cash, days, iso, monthDiff, months, periods, rate, ratio, recordDate, regularPayment, retirement, step, sum } from './common.js'
 
 const structures = ['emi', 'equal', 'bullet', 'balloon', 'interest-only', 'revolving', 'deferred', 'pre-emi', 'step-up', 'step-down', 'custom', 'flexible']
 const empty = {
@@ -13,11 +13,23 @@ const rowFor = (date, opening) => ({
 function history(l, ctx) {
   const paid = (l.payments || []).filter(e => iso(e.date) && e.date <= ctx.today)
   const paidSum = key => paid.some(e => amount(e[key])) ? sum(paid, e => e[key] ?? 0) : null
-  const collateral = (l.collateral || []).filter(c => !c.released).map(c => c.value ?? ctx.assets?.find(a => a.id === c.assetId)?.value)
+  const pledges = (l.collateral || []).filter(c => !c.released)
+  const collateral = pledges.map(c => c.value ?? ctx.assets?.find(a => a.id === c.assetId)?.value)
   const value = collateral.every(amount) ? sum(collateral, x => x) : null
+  const original = pledges.every(c => amount(c.originalValue)) ? sum(pledges, c => c.originalValue) : null
+  const last = recordDate(paid).at(-1)
+  const paidPrincipal = paidSum('principal')
+  const paidPrepayments = paidSum('prepayment')
+  const limit = pledges.length === 1 ? pledges[0].limit : null
+  const elapsed = iso(l.startDate) && iso(ctx.today) && l.startDate <= ctx.today ? monthDiff(l.startDate, ctx.today) : null
   return {
-    paidInterest: paidSum('interest'), paidPrincipal: paidSum('principal'), paidFees: paidSum('fees'),
-    paidPrepayments: paidSum('prepayment'), collateralValue: collateral.length ? value : null,
+    lastPaymentAmount: last ? cash((last.principal||0)+(last.prepayment||0)+(last.interest||0)+(last.fees||0)) : null,
+    principalRepaidPct: paidPrincipal != null || paidPrepayments != null ? ratio((paidPrincipal || 0) + (paidPrepayments || 0), l.disbursed) : null,
+    tenureCompletedPct: elapsed != null ? ratio(elapsed, l.originalTenure) : null,
+    originalLtv: ratio(l.disbursed, original),
+    marginShortfall: amount(limit) && value != null && amount(l.balance) ? Math.max(0, cash(l.balance - value * limit/100)) : null,
+    paidInterest: paidSum('interest'), paidPrincipal, paidFees: paidSum('fees'),
+    paidPrepayments, collateralValue: collateral.length ? value : null,
     ltv: ratio(l.balance, value), utilisation: ratio(l.balance, l.creditLimit),
     principalRemainingPct: ratio(l.balance, l.disbursed),
   }
@@ -60,6 +72,9 @@ export function project(loan, context = {}) {
   if (!planned && l.asOf && days(l.asOf, today) > 90) warnings.push('Balance is over 90 days old. Refresh it before relying on this estimate.')
   if (!planned && l.asOf !== today) assumptions.push('Recorded balance held unchanged to the calculation date.')
   if (l.overdue > 0) warnings.push('Overdue amount may overlap principal or interest. Confirm arrears separately.')
+  if (['disbursements','charges','prepayments','rates'].some(k => l[k]?.some(e => !iso(e.date) || !amount(k === 'rates' ? e.rate : e.amount)))) {
+    return fail('Complete the dated amount or rate before calculating.')
+  }
   const start = planned ? l.startDate : today
   const drawdowns = recordDate(l.disbursements).filter(e => planned || e.date > today)
   if (drawdowns.some(e => !iso(e.date) || e.date < start || !amount(e.amount))) return fail('Check disbursement dates and amounts.')
@@ -221,7 +236,7 @@ export function project(loan, context = {}) {
   const retire = retirement(context)
   const atRetirement = retire && schedule.filter(e => e.date <= retire).at(-1)
   const lifetimeInterest = base.paidInterest == null ? null : cash(interest + base.paidInterest)
-  return { ...base, schedule, status: 'ok', closureDate, annual, monthly: cash(annual / 12), interest,
+  return { ...base, schedule, status: 'ok', instalmentsRemaining: schedule.filter(r => r.instalment > 0).length, closureDate, annual, monthly: cash(annual / 12), interest,
     repayment: sum(schedule, e => e.payment), fees: totalFees, cost: cash(interest + totalFees),
     nextPrincipal: sum(year, e => e.principal + e.prepayment), nextInterest: sum(year, e => e.interest),
     lifetimeInterest, lifetimeCost: lifetimeInterest != null && base.paidFees != null ? cash(lifetimeInterest + base.paidFees + totalFees) : null,
