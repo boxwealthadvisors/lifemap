@@ -1,6 +1,7 @@
 /* Loan analytics and the decision workspace share one compact control vocabulary. */
 .li-insights {
-  --li-bg: var(--card,#fff);
+  /* Use the same local light palette as the Register, including under a dark Shell. */
+  --li-bg: #fff;
   --li-hint: color-mix(in srgb, var(--blue) 8%, var(--li-bg));
   --li-dim: color-mix(in srgb, var(--muted) 82%, var(--ink));
   --li-risk: #9c4512;
@@ -10,7 +11,6 @@
   font-variant-numeric:tabular-nums; text-align:left;
   container-type:inline-size;
 }
-.dark .li-insights { --li-risk:#ffc891; --li-wash:#392b23 }
 .li-insights [hidden] {display:none}
 .li-insights :is(button,input,textarea,select,summary):focus-visible {outline:3px solid #478fdc; outline-offset:2px}
 .li-insights :is(button,summary,select) {cursor:pointer}
