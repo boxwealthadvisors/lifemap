@@ -100,3 +100,16 @@ test('absent data remains unknown, foreign currency and guarantors excluded from
   assert.equal(unknown.summary.debtFreeDate,null)
   assert.deepEqual(unknown.monthly,[])
 })
+
+test('released assets, joint shares, separate entities and plan exclusions', () => {
+  const c = { ...home, allocation:40, contribution:30, collateral:[{ value:10000, released:true }, {value:200000}] }
+  assert.equal(project(c,ctx).ltv,60)
+  const report = analyse([c,{...home,id:'company',entity:'company'},{...home,id:'omitted',includeInPlan:false}],ctx)
+  assert.equal(report.summary.principal,360000)
+  assert.equal(report.summary.personalOutstanding,48000)
+  assert.equal(report.summary.personalAnnual,37979.67)
+  assert.equal(report.summary.personalNetWorth,252000)
+  assert.equal(project({...home,instalment:0},ctx).status,'insufficient')
+  assert.equal(project({...home,type:'Personal overdraft'},ctx).status,'unsupported')
+})
+

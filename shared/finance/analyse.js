@@ -85,12 +85,25 @@ export function analyse(loans, context = {}) {
   if (!complete) warnings.push('Combined repayment estimates are withheld until every selected loan can be projected.')
   if (!amount(annualIncome) || !annualIncome) warnings.push('Repayment ratios require positive income.')
   if (current.some(l => l.secured == null)) warnings.push('Unclassified security is excluded from secured and unsecured subtotals.')
-  if (included.some(l => l.allocation != null && l.allocation !== 100 || l.includeInPlan === false)) {
-    warnings.push('Register figures reflect full loan amounts. Personal plan allocations and exclusions are separate.')
+  const includedById = new Map(included.map(l => [l.id, l]))
+  const personal = l => l.includeInPlan !== false && !(['company','other'].includes(l.entity) && l.includeInPlan !== true)
+  const liability = current.filter(l => personal(l) && l.netWorth !== false)
+  const apportioned = liability.every(l => amount(l.balance))
+    ? sum(liability, l => (l.balance + (l.accruedInterest || 0) + (l.outstandingFees || 0)) * (l.allocation ?? 100) / 100) : null
+  const personalAnnual = complete ? sum(projections, p => {
+    const l = includedById.get(p.id)
+    return personal(l) && l.cashFlow !== false ? p.annual * (l.contribution ?? 100) / 100 : 0
+  }) : null
+  const allocationDiffers = included.some(l => !personal(l) || l.netWorth === false || l.cashFlow === false
+    || l.allocation != null && l.allocation !== 100 || l.contribution != null && l.contribution !== 100)
+  if (allocationDiffers) {
+    warnings.push('This view uses the full selected obligations, including any business loans. Personal allocations and exclusions apply separately.')
   }
   const recorded = key => projections.some(p => p[key] != null) ? sum(projections, p => p[key] || 0) : null
   const summary = {
-    complete, principal, outstanding, weightedRate, activeCount: current.length, plannedCount: planned.length,
+    complete, principal, outstanding, weightedRate, personalOutstanding: apportioned, personalAnnual,
+    personalNetWorth: amount(assetsValue) && apportioned != null ? cash(assetsValue - apportioned) : null,
+    personalRepaymentToIncome: ratio(personalAnnual, annualIncome), activeCount: current.length, plannedCount: planned.length,
     plannedPrincipal: principalOf(planned), annual, monthly: complete ? cash(annual / 12) : null,
     interest: total('interest'), repayment: total('repayment'), fees: total('fees'), cost: total('cost'),
     nextInterest: total('nextInterest'), nextPrincipal: total('nextPrincipal'),

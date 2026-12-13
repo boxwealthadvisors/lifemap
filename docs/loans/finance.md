@@ -1,0 +1,47 @@
+# Loan calculations and scenario methodology
+
+The browser and server import the same pure ES modules from `shared/finance/index.js`. Supply a validated register, an ISO calculation date in `context.today` and optional profile values. The service supplies the date for India. Date arithmetic uses UTC civil dates. No function reads a database, clock or market feed, changes a record, issues a payment or makes a lender eligibility decision.
+
+## Loan projections
+
+`project(loan, context)` starts with the recorded principal, holding it unchanged until the calculation date. The balance remains authoritative after historical repayments and disbursements. Enter a new balance after a real payment. Recorded payment totals count only reported history. An absent history remains unknown. A missing or older-than-90-day balance date triggers a review. This freshness threshold is an internal prompt.
+
+* Future drawdowns add principal on their dates. For planned loans, dated tranches must sum to the expected amount. A plan without tranches draws once on its start date. Past plans require confirmation. Closed, cancelled and archived records, foreign currencies and contingent guarantees contribute no funded balance.
+* Schedules start from the explicit next due date or one period from the opening date, disclosed in the assumptions. Monthly dates preserve the anchor day where possible and clamp shorter months. Periods per year are 52, 26, 12, 4, 2 or 1. Weekly and fortnightly steps use 7 and 14 days. The final payment is capped at what remains. Periodic projections stop after 60 years.
+* Reducing interest uses principal times nominal annual rate divided by periods per year. A rate of 8.5 means 8.5%. APR is a separate reported input. Flat interest uses the originally disbursed amount and needs a single draw. A free loan uses zero. Changes within a period accrue proportionately by days, with new dated rates applying from that day forward. Future resets otherwise hold the current rate. Bullet and explicitly dated schedules use simple actual/365 interest. A stated lender basis is informational.
+* A regular payment entered by the user takes precedence. For a missing EMI with a known term, the estimate uses P × i / (1 − (1 + i)⁻ⁿ), or P / n at zero interest. Flat loans add periodic flat interest to P / n. Equal principal uses fixed principal slices. Derived schedules settle residuals at maturity and flag material adjustments. Explicit zero payments remain distinct from missing instalments.
+* Interest-only pays periodic interest and principal at maturity. Bullet pays both together. A balloon adds principal to that date’s payment. Step-up, step-down, flexible and custom structures need a dated amount list. Deferred periods can waive, service or capitalise interest. Pre-EMI assumes servicing the calculated interest. Use a custom schedule for nonstandard payments. Revolving payoff requires a declared no-new-draw assumption and intended payment. Minimum due alone cannot generate a payoff. Reverse mortgages are unsupported.
+* Posting order is accrued interest, rate reset, draw and financed fees, regular payment, extra principal and cash fees. Interest carries fractions until posted. INR amounts are rounded to the nearest paisa at postings. Closing principal equals opening plus draws, financed fees and capitalised interest, less scheduled principal and prepayments. Cash payment equals scheduled principal, interest paid, prepayment and cash fees. Financing costs count financed fees and capitalised interest once. Their subsequent repayment is principal. Outstanding fees are due on the first instalment. Overdues can overlap dues, so they remain separate. Avoid recording the same charge as both an outstanding amount and a future dated fee.
+* The engine accepts INR amounts up to ₹1 trillion per balance or posting. Complex combinations can require a custom schedule. The due day, bank holidays, precise day-count contracts, daily credit card compounding, penalty accrual, tax relief, settlement quotations, pre-EMI overrides and automatic lender recasts are outside the calculation. Stored descriptive terms do not silently change formulas.
+
+## Portfolio
+
+`analyse(loans, context)` uses current loans by default. Including plans adds future flows, never current principal. Complete schedules support monthly, calendar-year and April–March financial-year totals, including gaps. The debt-free date is the last projected payoff, including later planned borrowing when selected. Age uses elapsed calendar months. Retirement debt is closing principal at the profile retirement milestone. A failed included schedule withholds combined projections. Individual estimates remain available.
+
+The next 12 months include the anniversary unless the first instalment falls today. Monthly average divides those payments by 12. Annual payments divided by positive annual income give the repayment ratio. Surplus subtracts annual expenses and debt payments from income and divides by 12. It depends on current income, spending and expense links. It omits future raises and investment performance. Current liabilities include recorded unpaid interest and fees. The weighted nominal rate weights by current principal. Lifetime costs require recorded history, which may be partial. Utilisation divides by approved credit limit. LTV uses unreleased collateral and linked asset values when direct values are absent.
+
+Full selected figures represent contractual exposure. Separate personal metrics apply liability allocation to principal and dues, contribution share to payments, and the net-worth, cash-flow and plan inclusion switches. Unspecified shares use the full amount. Companies and other entities need explicit inclusion for these personal metrics. A participant row never creates additional debt. Personal estimates, selected portfolio estimates and any wider LifeMap forecast have distinct scopes.
+
+## Improvement rules and priorities
+
+`opportunities(loans, context)` refreshes stable rule and loan identifiers on each evaluation. There is no score or assumed market rate.
+
+| Priority | Conditions and action |
+| --- | --- |
+| High priority | Recorded arrears, a payment that cannot cover the debt, expenses and repayments above annual income, or LTV above a recorded single-pledge limit. Reconcile inputs first. |
+| Worth exploring | A proposed borrowing, multiple loans with sufficient recorded cash flow, or a verified borrowing cost worth comparing. Review actual switching and prepayment charges. |
+| Monitor | Floating or hybrid rates, balances continuing into retirement, revolving exposure, or cost and repayment opportunities constrained by verification, permissions, cash flow or liquidity. |
+| Information required | Missing, unsupported or stale data, an inconsistent sanction, or a planned borrowing date requiring confirmation. |
+
+Cost checks combine highest recorded nominal rate, APR above nominal and remaining interest into one item per loan. No savings are assigned before simulation. Lender-specific limits drive collateral prompts. Amounts, fees and user preferences enter through scenarios. A general preference-weighted ranking, personalised investment comparison, full goal feasibility and lifetime net worth forecasting remain outside these rules.
+
+## Scenario comparisons
+
+`validateScenario` checks typed inputs. `simulate` compares independent projections and returns errors for unsuitable terms. Changes are proposed minus existing figures. Net savings are current remaining interest and charges minus proposed remaining interest and charges, including upfront switching charges. They exclude principal, down payment, tax and investment returns. Avoid adding savings across alternatives. A lower monthly outflow can cost more. If unrelated loans cannot be projected the comparison explicitly narrows to the selected loans and withholds household ratios.
+
+* One-off payments reduce principal now. Recurring extras follow instalments. Confirm fees, restrictions and limits. Keeping a regular EMI changes tenure. Recasting spreads the residual over the remaining dates. Rate shocks replace future revisions. Target dates recalculate the payment. Custom schedules replace the dated extras.
+* Refinancing and consolidation exchange the selected loans for one monthly reducing loan, including unpaid interest. Enter all settlement and offer fees once. Break-even is the first calendar month after which cumulative payment relief continuously covers switching costs. A negative or zero final benefit has no break-even.
+* Repayment strategy uses aligned monthly reducing or free EMIs with no other scheduled events. Extra monthly funds cover charges first. Remaining principal determines smallest-first order. Other modes use highest rate, highest EMI per rupee outstanding, or the selected order. A released EMI rolls over from the following month. Confirm permission, lock-ins, charge overrides and reserve requirements separately.
+* New borrowing compares against no new loan. Enter principal net of the down payment. A monthly reducing loan starts on the proposed date. Upfront amounts are reserved today. Liquidity is recorded cash less upfront payments. It excludes future asset sales and changes in collateral. The emergency reserve is a user input.
+
+Run `node --test tests/finance*.test.js` for synthetic examples and reconciliation checks. Verify the results with actual lender conventions before any production use.

@@ -13,7 +13,7 @@ const rowFor = (date, opening) => ({
 function history(l, ctx) {
   const paid = (l.payments || []).filter(e => iso(e.date) && e.date <= ctx.today)
   const paidSum = key => paid.some(e => amount(e[key])) ? sum(paid, e => e[key] ?? 0) : null
-  const collateral = (l.collateral || []).map(c => c.value ?? ctx.assets?.find(a => a.id === c.assetId)?.value)
+  const collateral = (l.collateral || []).filter(c => !c.released).map(c => c.value ?? ctx.assets?.find(a => a.id === c.assetId)?.value)
   const value = collateral.every(amount) ? sum(collateral, x => x) : null
   return {
     paidInterest: paidSum('interest'), paidPrincipal: paidSum('principal'), paidFees: paidSum('fees'),
@@ -79,13 +79,18 @@ export function project(loan, context = {}) {
   const irregular = ['step-up', 'step-down', 'flexible', 'custom'].includes(l.structure) || l.frequency === 'custom'
   const bullet = l.structure === 'bullet' || l.frequency === 'once'
   const revolving = l.structure === 'revolving'
+  if (/overdraft|credit card outstanding|line of credit|cash credit|kisan credit/i.test(l.type || '') && !revolving) {
+    return fail('Select a revolving structure and enter the intended repayment.', 'unsupported')
+  }
+  if (/reverse mortgage/i.test(l.type || '')) return fail('A reverse mortgage needs contractual disbursement and settlement terms.', 'unsupported')
   if (revolving && (!(l.intendedPayment > 0) || context.noFurtherDraws !== true)) {
     return fail('A revolving balance needs an intended payment and an explicit assumption of no more draws. Minimum due is not an EMI.', 'unsupported')
   }
   if (irregular && (!l.schedule?.length || l.schedule.some(e => !iso(e.date) || e.date < start || !amount(e.amount)))) {
     return fail('Enter dated payments for this repayment structure.')
   }
-  const p = periods[l.frequency]
+  const p = revolving && !l.frequency ? 12 : periods[l.frequency]
+  if (revolving && !l.frequency) assumptions.push('Scenario uses monthly intended payments.')
   if (!irregular && !bullet && !(Number.isInteger(p) && p > 0)) return fail('Enter the repayment frequency.')
   if (l.tenure != null && (!Number.isInteger(l.tenure) || l.tenure <= 0 || l.tenure > 720)) return fail('Check remaining tenure in months.')
   const end = l.maturity || (l.tenure ? months(start, l.tenure) : bullet ? l.nextDue : null)
@@ -115,9 +120,11 @@ export function project(loan, context = {}) {
   if (rateChanges.some(e => !iso(e.date) || !rate(e.rate)) || (rateChanges.length && l.method === 'free')) return fail('Check future rate revisions.')
   const fixedPrincipal = l.structure === 'equal'
   let payment = revolving ? l.intendedPayment : l.instalment
-  const derive = !payment && !irregular && !bullet && !fixedPrincipal && l.structure !== 'interest-only'
+  const derive = payment == null && !irregular && !bullet && !fixedPrincipal && l.structure !== 'interest-only'
   if (derive && (!end || !['emi', 'deferred', 'pre-emi'].includes(l.structure))) return fail('Enter an instalment or a supported remaining tenure.')
   if ((derive || fixedPrincipal) && drawdowns.some(e => e.date > regular[0].date)) return fail('Enter a lender schedule for draws after amortisation begins.')
+  if (l.basis) assumptions.push('The recorded accrual-basis note does not override the standard calculation.')
+  if (l.structure === 'pre-emi') assumptions.push('Pre-EMI services interest only. Verify against the lender amount.')
   if (derive) assumptions.push('Instalment estimated from the remaining term and rate at the first regular payment.')
   if (!irregular && !bullet && !derive && !fixedPrincipal && l.structure !== 'interest-only' && !amount(payment)) return fail('Check the repayment amount.')
   if (irregular && new Set(due.map(e => e.date)).size !== due.length) return fail('Combine custom payments on each date.')
@@ -177,7 +184,10 @@ export function project(loan, context = {}) {
             return fail('Instalment does not reduce the balance at this rate.', 'insufficient')
           }
           row.principal = cash(Math.min(balance, scheduled - interest))
-          if ((derive || fixedPrincipal) && date === end && balance - row.principal <= regular.length * 0.1) row.principal = balance
+          if ((derive || fixedPrincipal) && date === end) {
+            if (balance - row.principal > regular.length * 0.1) warnings.push('The final estimated payment includes the outstanding residual at maturity.')
+            row.principal = balance
+          }
         }
         row.principal = cash(Math.min(balance, row.principal + balloon))
       }
@@ -185,7 +195,14 @@ export function project(loan, context = {}) {
     }
     balance = cash(balance + row.capitalised - row.principal)
     row.prepayment = cash(Math.min(row.prepayment, balance))
-    if (row.prepayment) row.fees = cash(row.fees + (l.prepaymentFee || 0))
+    if (row.prepayment) {
+      const full = row.prepayment === balance
+      if ((full ? l.canForeclose : l.canPrepay) === false || (l.lockUntil && date < l.lockUntil) ||
+         (!full && (row.prepayment < (l.minPrepayment ?? 0) || row.prepayment > (l.maxPrepayment ?? Infinity)))) {
+        return fail('Scheduled additional payment conflicts with the recorded prepayment conditions.')
+      }
+      row.fees = cash(row.fees + (full ? l.foreclosureFee ?? l.prepaymentFee ?? 0 : l.prepaymentFee || 0))
+    }
     if (coupon && index === 1) row.fees = cash(row.fees + (l.outstandingFees || 0))
     row.instalment = cash(row.principal + row.interest)
     row.payment = cash(row.instalment + row.prepayment + row.fees)
