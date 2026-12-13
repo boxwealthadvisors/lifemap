@@ -13,7 +13,7 @@ const text = (value, max = 255) => {
   return value.trim() || null
 }
 
-// A saved scenario stores assumptions, never copied balances or projections. Recompute against fresh inputs.
+// Save assumptions and the source versions used for review. Always recompute against fresh inputs.
 function fingerprint({ loans, context }) {
   return createHash('sha256').update(JSON.stringify([loans.map(l => [l.id,l.version]),context])).digest('hex')
 }
@@ -98,6 +98,13 @@ export async function saveImprovement(db, scope, kind, body, id, remove, portfol
   if (kind === 'actions') Object.assign(data, await actionData(db,userId,body,previous))
   else {
     data.assumptions = scenarioAssumptions(body.assumptions,portfolio.loans)
+    const {today,annualIncome,annualExpenses,assetsValue,liquidAssets,retirementAge,age}=portfolio.context
+    data.source = {
+      today,annualIncome,annualExpenses,assetsValue,liquidAssets,retirementAge,age,
+      loans: portfolio.loans.filter(l=>!l.archived && ['current','planned'].includes(l.status))
+        .map(({id,version,status,balance,annualRate,instalment,frequency}) =>
+          ({id,version,status,balance,annualRate,instalment,frequency})),
+    }
     hash = fingerprint(portfolio)
   }
   const values = [userId,kind,JSON.stringify(data),hash]

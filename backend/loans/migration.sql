@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS loan_entry (
   FOREIGN KEY (user_id,planned_parent) REFERENCES planned_loan(user_id,id) DEFERRABLE INITIALLY DEFERRED,
   PRIMARY KEY (user_id,loan_key,kind,position)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS loan_create_once ON loan_entry(user_id,(data->>'requestId'))
+  WHERE kind='creation';
 CREATE TABLE IF NOT EXISTS loan_preference (
   user_id INTEGER NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
   actor_role TEXT NOT NULL CHECK (actor_role IN ('client','admin','super_admin')),

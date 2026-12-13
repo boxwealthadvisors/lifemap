@@ -216,6 +216,8 @@ test('actor-specific views and signed-in scenario/action lifecycle', async () =>
   assert.equal(sim.valid,true)
   assert.deepEqual(await request('/loans/'+l.id),before)
   const scenario = await request('/scenarios','POST',{name:'Extra payment',assumptions})
+  assert.ok(scenario.source.loans.some(r=>r.id===l.id && r.balance===l.balance))
+  assert.ok(scenario.source.today)
   assert.equal((await request('/')).scenarios[0].stale,false)
   await request('/loans/'+l.id,'PUT',{version:l.version,instalment:7000})
   assert.equal((await request('/')).scenarios[0].stale,true)
@@ -231,4 +233,14 @@ test('actor-specific views and signed-in scenario/action lifecycle', async () =>
   const analytics = await request('/analytics')
   assert.equal(analytics.summary.principal,(await request('/')).loans.filter(l=>l.status==='current').reduce((s,l)=>s+l.balance,0))
   await request('/opportunities')
+})
+
+test('a retried editor save creates one loan, one snapshot and one linked expense', async () => {
+ const payload={...loan,name:'Retry example',requestId:'40ad7581-ffce-4559-9225-aeac78e07192'}
+ const first=await request('/loans','POST',payload)
+ const repeat=await request('/loans','POST',payload)
+ assert.equal(first.id,repeat.id)
+ assert.equal(repeat.balanceHistory.length,1)
+ assert.equal((await rows('SELECT id FROM financial_expense WHERE loan_id=$1',[Number(first.id.slice(2))])).length,1)
+ await request('/loans','POST',{...payload,balance:1},409)
 })

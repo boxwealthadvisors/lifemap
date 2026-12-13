@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { sections, validateLoan, revolving } from '../../shared/loanFields.js'
+import { createHash } from 'node:crypto'
 import { project } from '../../shared/finance/project.js'
 import { cash, periods } from '../../shared/finance/common.js'
 import { audit, loanKey, loanRow, LoanError, requireLoan } from './access.js'
@@ -219,6 +220,21 @@ export async function saveLoan(db, scope, body, id = null) {
   } catch (error) {
     throw new LoanError(400, error.message)
   }
+  // One browser editor keeps its key until the create request is acknowledged.
+  // The per-owner lock protects retries even if the first response was lost.
+  const requestId = !id && body.requestId
+  let digest
+  if (requestId) {
+    requireLoan(typeof requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId), 'Invalid request key.')
+    digest = createHash('sha256').update(JSON.stringify(loan)).digest('hex')
+    const retry = await db.query(
+      "SELECT loan_key, data FROM loan_entry WHERE user_id=$1 AND kind='creation' AND data->>'requestId'=$2",
+      [userId,requestId])
+    if (retry.rows[0]) {
+      requireLoan(retry.rows[0].data.digest === digest, 'A previous save succeeded. Reopen the loan before editing it.', 409)
+      return getLoan(db,userId,retry.rows[0].loan_key)
+    }
+  }
   const converting = validateTransition(previous, loan, body.confirm)
   await checkLinks(db, userId, id, loan)
   const profile = await db.query(
@@ -228,6 +244,10 @@ export async function saveLoan(db, scope, body, id = null) {
   const rowId = await persistLoan(db, userId, profileId, loan, row, converting)
   const key = id ?? (isPlanned(loan.status) ? 'p-' : 'c-') + rowId
   const changed = Object.keys(loan).filter(k => !isDeepStrictEqual(loan[k], previous?.[k]))
+  if (requestId) {
+    await db.query("INSERT INTO loan_entry(user_id,loan_key,kind,position,data) VALUES ($1,$2,'creation',0,$3)",
+      [userId,key,JSON.stringify({requestId,digest})])
+  }
   if (loan.balance != null || previous?.balance != null) {
     const balanceChanged = ['balance','asOf','verified','source'].some(k => changed.includes(k))
     if (balanceChanged || converting) {
