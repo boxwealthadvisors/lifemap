@@ -235,8 +235,12 @@ export function project(loan, context = {}) {
   const totalFees = sum(schedule, e => e.fees + e.financedFees)
   const retire = retirement(context)
   const atRetirement = retire && schedule.filter(e => e.date <= retire).at(-1)
+  const peak = schedule.reduce((largest, row) => row.payment > largest.payment ? row : largest)
+  const prior = schedule.slice(0, -1).filter(r => r.instalment > 0).at(-1)
   const lifetimeInterest = base.paidInterest == null ? null : cash(interest + base.paidInterest)
-  return { ...base, schedule, status: 'ok', instalmentsRemaining: schedule.filter(r => r.instalment > 0).length, closureDate, annual, monthly: cash(annual / 12), interest,
+  return { ...base, schedule, status: 'ok', finalPayment: schedule.at(-1).payment,
+    peakPayment: peak.payment, peakDate: peak.date, priorInstalment: prior?.instalment ?? null,
+    frequency: l.frequency ?? null, instalmentsRemaining: schedule.filter(r => r.instalment > 0).length, closureDate, annual, monthly: cash(annual / 12), interest,
     repayment: sum(schedule, e => e.payment), fees: totalFees, cost: cash(interest + totalFees),
     nextPrincipal: sum(year, e => e.principal + e.prepayment), nextInterest: sum(year, e => e.interest),
     lifetimeInterest, lifetimeCost: lifetimeInterest != null && base.paidFees != null ? cash(lifetimeInterest + base.paidFees + totalFees) : null,

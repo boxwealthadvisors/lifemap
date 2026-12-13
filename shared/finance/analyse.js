@@ -46,7 +46,7 @@ function series(projects, today, opening) {
 
 function composition(list) {
   const result = {}
-  for (const field of ['type', 'borrower', 'entity', 'lender', 'rateType', 'status', 'secured']) {
+  for (const field of ['type', 'category', 'borrower', 'entity', 'lender', 'rateType', 'status', 'secured']) {
     const groups = new Map()
     for (const loan of list) {
       const label = field === 'secured' && loan.secured != null ? loan.secured ? 'Secured' : 'Unsecured'

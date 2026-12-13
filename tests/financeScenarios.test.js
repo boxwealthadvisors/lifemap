@@ -50,7 +50,9 @@ test('additional borrowing starts in future, cash and debt stay distinct', () =>
   assert.equal(r.delta.monthly,0)
   assert.equal(r.delta.liquidity,-5500)
   assert.equal(r.proposed.debtFreeDate,'2029-01-01')
-  assert.equal(run('borrow',{},[{...l,tenure:15,status:'planned',startDate:'2028-01-01'}]).proposed.plannedPrincipal,100000)
+  const short = {...l,tenure:15,status:'planned',startDate:'2028-01-01'}
+  assert.equal(simulate([short],ctx,{type:'borrow',loanIds:['a']}).valid,false)
+  assert.equal(run('borrow',{tenure:15},[short]).proposed.plannedPrincipal,100000)
 })
 test('recurring extras, terms, rates, target date, custom repayment and revolving behaviour', () => {
   const r = run('recurring',{amount:1000})
@@ -84,4 +86,15 @@ test('rules prioritise actual risk, separate data checks, withhold unpriced bene
   assert.deepEqual(opportunities([{...l,status:'closed'}],ctx),[])
   assert.ok(!opportunities([{...l,asOf:'2024-03-20'}],ctx).some(a=>a.scenarioType==='prepay'))
   assert.ok(project({...l,prepayments:[{date:'2026-04-20',amount:30000}]},ctx).closureDate<project(l,ctx).closureDate)
+})
+
+test('a planned loan with a known payment needs no invented term', () => {
+  const planned = { ...l, status:'planned', startDate:'2027-04-01' }
+  const projected = project(planned,ctx)
+  const adjusted = run('borrow',{},[planned])
+  assert.equal(adjusted.proposed.debtFreeDate,projected.closureDate)
+  assert.equal(projected.priorInstalment,l.instalment)
+  assert.equal(projected.peakPayment,l.instalment)
+  assert.equal(projected.peakDate,'2027-05-01')
+  assert.ok(projected.finalPayment<=l.instalment)
 })

@@ -104,14 +104,17 @@ function exchange(list, a, ctx, warnings, assumptions) {
     const balance = value ?? l?.balance
     const annual = a.rate ?? (l && annualRate(l))
     const tenure = a.tenure ?? l?.tenure
-    check(startDate >= ctx.today && balance > 0 && tenure && rate(annual), 'Check expected date, principal, rate and term.')
+    check(startDate >= ctx.today && balance > 0 && (tenure || l?.instalment > 0 || l?.maturity) && rate(annual), 'Check expected date, principal, rate and term or payment.')
+    if (l && !a.tenure && l.instalment > 0) assumptions.push('Uses the planned instalment and frequency. Enter an alternative term to recalculate the instalment.')
     check(!l || l.structure === 'emi' && l.method !== 'flat' && !l.disbursements?.length, 'Enter a separate offer for a complex planned facility.')
     out.down = a.downPayment ?? l?.downPayment ?? 0
     if (a.downPayment == null && l?.downPayment == null) warnings.push('No down payment supplied. Liquidity excludes any unrecorded contribution.')
     if (a.fees == null && !l?.charges?.length) warnings.push('Borrowing fees are unknown. Confirm the total cost.')
     out.fees = a.fees || 0
-    assumptions.push('Compares no new borrowing with a monthly reducing loan. Enter principal net of down payment. Upfront outlay is reserved today.')
-    out.loans.push({ id:l?.id || 'new', status:'planned', name:l?.name || 'New borrowing', structure:'emi', frequency:'monthly',
+    assumptions.push('Compares no new borrowing with a reducing loan. Enter principal net of down payment. Upfront outlay is reserved today.')
+    out.loans.push({ id:l?.id || 'new', status:'planned', name:l?.name || 'New borrowing', structure:'emi',
+      frequency: l?.frequency || 'monthly', instalment: a.tenure ? null : l?.instalment,
+      maturity: !a.tenure && !a.startDate ? l?.maturity : null, nextDue: !a.startDate ? l?.nextDue : null,
       method:'reducing', annualRate:annual, balance, tenure, startDate, charges:a.fees == null ? l?.charges : [] })
   } else if (['refinance', 'consolidate'].includes(type)) {
     for (const loan of list) {
