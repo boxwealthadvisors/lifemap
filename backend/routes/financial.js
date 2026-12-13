@@ -2,7 +2,7 @@ import express from 'express';
 import { body, validationResult } from 'express-validator';
 import pool from '../config/database.js';
 import { CORE_COLUMN_DEFINITIONS } from '../constants/columns.js';
-import { planAmounts } from '../loans/register.js';
+import { personalPlan, planAmounts } from '../loans/register.js';
 import { logActivity, softDeleteRegisterRow } from '../lib/security.js';
 
 const router = express.Router();
@@ -1250,13 +1250,12 @@ router.get('/loan/:userId', async (req, res) => {
       `SELECT * FROM financial_loan l WHERE user_id = $1
        AND COALESCE(to_jsonb(l)->>'rai_status','current')='current'
        AND (to_jsonb(l)->>'rai_archived') IS DISTINCT FROM 'true'
-       AND (to_jsonb(l)->'rai_fields'->>'includeInPlan') IS DISTINCT FROM 'false'
        ORDER BY created_at DESC`,
       [userId]
     );
 
     // Map database fields to frontend field names
-    const mappedLoans = result.rows.map(({ rai_fields, ...loan }) => {
+    const mappedLoans = result.rows.filter(l => personalPlan(l.rai_fields)).map(({ rai_fields, ...loan }) => {
       let loanExpiry;
       try {
         if (loan.end_date) {
@@ -2462,7 +2461,7 @@ router.get('/planned-loans/:userId', async (req, res) => {
        ORDER BY start_year NULLS LAST, created_at DESC`,
       [userId]
     );
-    res.json({ plannedLoans: result.rows.map(({ rai_fields, ...loan }) => loan) });
+    res.json({ plannedLoans: result.rows.map(({ rai_fields: _fields, ...loan }) => loan) });
   } catch (error) {
     console.error('Planned loans fetch error:', error);
     res.status(500).json({ error: 'Internal server error' });

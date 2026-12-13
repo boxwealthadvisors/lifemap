@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import * as finance from '../../shared/finance/index.js'
 import { iso } from '../../shared/finance/common.js'
 import { audit, ownedLoan, LoanError, requireLoan } from './access.js'
@@ -24,7 +25,8 @@ export function scenarioAssumptions(raw, loans) {
   } catch (error) {
     throw new LoanError(400, error instanceof RangeError ? error.message : 'Check scenario inputs.')
   }
-  requireLoan((assumptions.loanIds || []).every(id => loans.some(l => l.id === id && !l.archived)),
+  const expected = assumptions.type === 'borrow' ? 'planned' : 'current'
+  requireLoan((assumptions.loanIds || []).every(id => loans.some(l => l.id === id && !l.archived && l.status === expected)),
     'A selected loan is unavailable.')
   return assumptions
 }
@@ -78,7 +80,7 @@ export async function saveImprovement(db, scope, kind, body, id, remove, portfol
       'SELECT * FROM loan_improvement WHERE user_id=$1 AND kind=$2 AND id=$3 AND deleted_at IS NULL FOR UPDATE', [userId,kind,id])
     previous = result.rows[0]
     requireLoan(previous, 'Record unavailable.', 404)
-    requireLoan(previous.version === body.version, 'This record changed. Reload before editing.', 409)
+    requireLoan(previous.version === body?.version, 'This record changed. Reload before editing.', 409)
     if (remove) {
       if (kind === 'scenarios') {
         const links = await db.query(`SELECT 1 FROM loan_improvement WHERE user_id=$1 AND kind='actions'

@@ -1,6 +1,7 @@
 // Node 22.15+ module hooks let us exercise the real auth and API middleware without loading
 // dotenv or opening a socket to any database. All records and signing material are synthetic.
 import { registerHooks } from 'node:module'
+import process from 'node:process'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
@@ -82,6 +83,9 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
   await api(client,'financial/expense/'+expenses[0].id,409,'DELETE')
   await api(client,'financial/loans/'+full.id,409,'PUT',{emi:123})
   await api(client,'loan-workspace/loans/'+l.id,200,'PUT',{version:l.version,archived:true})
+  await api(client,'loan-workspace/loans',200,'POST',{
+    name:'Company only',balance:12000,instalment:2000,entity:'company',frequency:'monthly',
+  })
   assert.deepEqual((await api(client,'financial/loans/10')).loans,[])
   assert.deepEqual((await api(client,'financial/expenses/10')).expenses,[])
   await db.exec("UPDATE auth_session SET revoked_at=now() WHERE jti='c'")

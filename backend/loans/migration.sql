@@ -6,7 +6,7 @@ ALTER TABLE financial_loan
   ADD COLUMN IF NOT EXISTS rai_status TEXT NOT NULL DEFAULT 'current' CHECK (rai_status IN ('current','closed')),
   ADD COLUMN IF NOT EXISTS rai_archived BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS rai_fields JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(rai_fields) = 'object'),
-  ADD COLUMN IF NOT EXISTS rai_origin INTEGER REFERENCES planned_loan(id) ON DELETE RESTRICT;
+  ADD COLUMN IF NOT EXISTS rai_origin INTEGER REFERENCES planned_loan(id) DEFERRABLE INITIALLY DEFERRED;
 CREATE UNIQUE INDEX IF NOT EXISTS loan_conversion_once ON financial_loan(rai_origin) WHERE rai_origin IS NOT NULL;
 ALTER TABLE planned_loan
   ADD COLUMN IF NOT EXISTS rai_version INTEGER NOT NULL DEFAULT 1 CHECK (rai_version > 0),
@@ -36,11 +36,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS loan_one_generated_emi ON financial_expense(us
 CREATE INDEX IF NOT EXISTS loan_linked_expenses ON financial_expense(user_id,loan_id) WHERE loan_id IS NOT NULL;
 
 -- Lifecycle-independent register keys keep the same related records when a planned loan is drawn.
+CREATE UNIQUE INDEX IF NOT EXISTS financial_loan_owner_identity ON financial_loan(user_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS planned_loan_owner_identity ON planned_loan(user_id,id);
 CREATE TABLE IF NOT EXISTS loan_entry (
   user_id INTEGER NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
   loan_key TEXT NOT NULL CHECK (loan_key ~ '^[cp]-[1-9][0-9]*$'),
+  current_parent INTEGER GENERATED ALWAYS AS
+    (CASE WHEN left(loan_key,2)='c-' THEN substring(loan_key FROM 3)::integer END) STORED,
+  planned_parent INTEGER GENERATED ALWAYS AS
+    (CASE WHEN left(loan_key,2)='p-' THEN substring(loan_key FROM 3)::integer END) STORED,
   kind VARCHAR(32) NOT NULL, position INTEGER NOT NULL CHECK (position >= 0),
   data JSONB NOT NULL CHECK (jsonb_typeof(data) = 'object'),
+  FOREIGN KEY (user_id,current_parent) REFERENCES financial_loan(user_id,id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (user_id,planned_parent) REFERENCES planned_loan(user_id,id) DEFERRABLE INITIALLY DEFERRED,
   PRIMARY KEY (user_id,loan_key,kind,position)
 );
 CREATE TABLE IF NOT EXISTS loan_preference (

@@ -88,6 +88,9 @@ test('migration retains old records and distinguishes uncertain rate units, miss
 })
 
 test('authenticated scope resists ID changes and checks nested references and reassignment', async () => {
+  await assert.rejects(db.query(
+    "INSERT INTO loan_entry(user_id,loan_key,kind,position,data) VALUES (10,'c-2','comments',1,'{}')"),
+  {code:'23503'})
   await request('/','GET',undefined,401,'guest')
   await request('/?userId=11','GET',undefined,403)
   await request('/loans/c-2','GET',undefined,404)
@@ -112,6 +115,7 @@ test('transactions preserve private details, reconcile repayments and reject dup
     payments:[payment],participants:[{name:'Partner',role:'co-borrower'}],rates:[{date:'2025-02-05',rate:8.25}],
     collateral:[{type:'Car',assetId:1,insuranceId:1}],comments:[{date:'2025-01-01',note:'Verify'}] }
   await request('/loans','POST',{...inputs,payments:[payment,payment]},400)
+  await request('/loans','POST',{...inputs,payments:[payment,{...payment,principal:950}]},400)
   await request('/loans','POST',{...loan,balance:1.123},400)
   const saved = await request('/loans','POST',inputs)
   assert.deepEqual(saved.payments,[payment])
@@ -123,6 +127,8 @@ test('transactions preserve private details, reconcile repayments and reject dup
   assert.equal(updated.comments.length,1)
   assert.equal(updated.notes,'Statement')
   assert.equal(updated.accountSuffix,'1234')
+  assert.deepEqual(updated.balanceHistory,saved.balanceHistory)
+  assert.ok(!updated.activity[0].fields.includes('payments'))
   const expenses = () => rows('SELECT * FROM financial_expense WHERE loan_id=$1 AND NOT rai_inactive',[+saved.id.slice(2)])
   assert.deepEqual((await expenses()).map(e=>e.amount),[6500])
   await request('/loans','POST',{...loan,goalId:1,goalFunding:120000},400)
@@ -134,6 +140,18 @@ test('transactions preserve private details, reconcile repayments and reject dup
   assert.equal(restored.status,'closed')
   assert.equal(restored.activity[0].action,'restored')
   assert.equal(restored.payments.length,1)
+})
+
+test('server owns balance observations, keeps zero and unknown distinct and rejects forged history', async () => {
+  const l = await request('/loans','POST',{...loan,asOf:'2025-01-31',verified:false})
+  const zero = await request('/loans/'+l.id,'PUT',{version:l.version,balance:0,source:'statement',verified:true,
+    asOf:'2025-02-15', balanceHistory:[{ balance:999 }]})
+  assert.deepEqual(zero.balanceHistory.map(b=>[b.version,b.balance,b.source,b.verified]),
+    [[2,0,'statement',true],[1,100000.25,null,false]])
+  const unknown = await request('/loans/'+l.id,'PUT',{version:zero.version,balance:null,verified:null})
+  assert.equal(unknown.balance,null)
+  assert.equal(unknown.balanceHistory[0].balance,null)
+  await request('/loans/'+l.id,'PUT',{version:unknown.version,archived:true})
 })
 
 test('planned cancellation, explicit drawing, stable links and competing versions', async () => {
@@ -155,15 +173,34 @@ test('planned cancellation, explicit drawing, stable links and competing version
 })
 
 test('manual cash flow supersedes automatic EMI and conflicts roll back all changes', async () => {
-  const a = await request('/loans','POST',{...loan,expenseId:1})
+  let a = await request('/loans','POST',{...loan,expenseId:1})
   const b = await request('/loans','POST',{...loan})
   const expense = async () => (await rows('SELECT * FROM financial_expense WHERE id=1'))[0]
   assert.equal((await expense()).loan_id,+a.id.slice(2))
+  a = await request('/loans/'+a.id,'PUT',{version:a.version,archived:true})
+  assert.equal((await expense()).rai_inactive,true)
+  a = await request('/loans/'+a.id,'PUT',{version:a.version,archived:false})
+  assert.equal((await expense()).rai_inactive,false)
+  assert.equal((await expense()).loan_id,+a.id.slice(2))
+  assert.equal((await expense()).amount,8000)
   await request('/loans/'+b.id,'PUT',{version:b.version,name:'Rolled back',expenseId:1},409)
   assert.equal((await request('/loans/'+b.id)).name,loan.name)
   await request('/loans/'+a.id,'PUT',{version:a.version,expenseId:null})
   assert.equal((await expense()).loan_id,null)
   assert.equal((await expense()).description,'Rent')
+})
+
+test('a recurring loan without dates reuses its original linked expense after archive and restore', async () => {
+  const l = await request('/loans','POST',{name:'Undated', balance:35000,instalment:3000,frequency:'monthly'})
+  const linked = () => rows('SELECT id,amount,expiry,rai_inactive FROM financial_expense WHERE loan_id=$1',[Number(l.id.slice(2))])
+  const initial = await linked()
+  assert.equal(initial.length,1)
+  assert.equal(initial[0].expiry,null)
+  assert.equal(initial[0].rai_inactive,false)
+  const archived = await request('/loans/'+l.id,'PUT',{version:l.version,archived:true})
+  assert.equal((await linked())[0].rai_inactive,true)
+  await request('/loans/'+l.id,'PUT',{version:archived.version,archived:false})
+  assert.deepEqual(await linked(),initial)
 })
 
 test('actor-specific views and signed-in scenario/action lifecycle', async () => {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { sections, validateLoan, revolving } from '../../shared/loanFields.js'
 import { project } from '../../shared/finance/project.js'
 import { cash, periods } from '../../shared/finance/common.js'
@@ -16,6 +17,8 @@ const plannedFields = {
 }
 const isPlanned = status => status === 'planned' || status === 'cancelled'
 const legacyRate = row => !row.rai_fields.rateInPoints && row.rate > 0 && row.rate < 1
+export const personalPlan = l => l?.includeInPlan !== false &&
+  (!['company','other'].includes(l?.entity) || l.includeInPlan === true)
 
 // The original FP calculator accepts only a liability and a monthly equivalent. Keep these
 // derived amounts separate from contractual principal and frequency used by register editors.
@@ -35,13 +38,13 @@ export function planAmounts(row, fields) {
 // Keep all existing money, lender, rate and term fields in the original register tables.
 function fromRow(row) {
   const planned = isPlanned(row.rai_status)
-  const { rateInPoints, ...fields } = row.rai_fields
+  const { rateInPoints: _internal, ...fields } = row.rai_fields
   const columns = planned ? plannedFields : currentFields
   const loan = { ...fields, id: loanKey(row), status: row.rai_status, archived: row.rai_archived,
     version: row.rai_version, createdAt: row.created_at, updatedAt: row.updated_at }
   for (const [key, column] of Object.entries(columns)) loan[key] = row[column] ?? null
   if (planned) loan.plannedYear = row.start_year
-  loan.balance = numberOrNull(loan.balance ?? row.amount)
+  loan.balance = numberOrNull(loan.balance ?? (Object.hasOwn(row.rai_fields,'rateInPoints') ? null : row.amount))
   loan.instalment = numberOrNull(loan.instalment)
   loan.frequency = frequency(row.frequency)
   loan.annualRate = legacyRate(row) ? null : numberOrNull(row.rate)
@@ -90,7 +93,10 @@ export async function getLoan(db, userId, id) {
        meta->'fields' AS fields FROM activity_log
      WHERE target_type='loan_workspace' AND meta->>'clientId'=$1 AND meta->>'loanKey'=$2
      ORDER BY id DESC LIMIT 100`, [String(userId), id])
-  return { ...loan, activity: history.rows }
+  const balances = await db.query(
+    `SELECT data FROM loan_entry WHERE user_id=$1 AND loan_key=$2 AND kind='balanceHistory'
+     ORDER BY position DESC LIMIT 100`, [userId,id])
+  return { ...loan, activity: history.rows, balanceHistory: balances.rows.map(r => r.data) }
 }
 
 function validateTransition(previous, loan, confirm) {
@@ -114,6 +120,8 @@ function validateTransition(previous, loan, confirm) {
   requireLoan(!loan.startDate || !loan.maturity || loan.startDate <= loan.maturity, 'Maturity precedes the loan start.')
   requireLoan(!loan.startDate || !loan.closedDate || loan.startDate <= loan.closedDate, 'Closure precedes the loan start.')
   requireLoan(!loan.payments.some(p => p.date > today), 'Use the projected schedule for future payments.')
+  const references = loan.payments.filter(p => p.reference).map(p => p.reference.toLowerCase())
+  requireLoan(new Set(references).size === references.length, 'Duplicate payment reference.')
   requireLoan(!isPlanned(to) || !loan.payments.length, 'Record actual payments after borrowing.')
   requireLoan(!isPlanned(to) || !loan.expenseId, 'Link existing repayments after borrowing.')
   return converting
@@ -131,7 +139,8 @@ async function persistLoan(db, userId, profileId, loan, row, converting) {
   for (const [key, column] of Object.entries(columns)) data[column] = loan[key] ?? null
   data.frequency = frequencies[loan.frequency] ?? null
   if (preserveRate) data.rate = row.rate
-  if (planned) data.start_year = loan.startDate ? Number(loan.startDate.slice(0,4)) : row?.start_year ?? null
+  if (planned) data.start_year = loan.startDate ? Number(loan.startDate.slice(0,4)) :
+    (row?.rai_fields.startDate ? null : row?.start_year ?? null)
   if (converting) {
     // Retain the original planned terms for provenance. Hide them from both registers.
     await db.query("UPDATE planned_loan SET rai_status='converted', rai_archived=true,updated_at=now() WHERE user_id=$1 AND id=$2",
@@ -159,7 +168,7 @@ async function persistLoan(db, userId, profileId, loan, row, converting) {
 // At most one expense projection per actual loan. Suppress duplicate legacy links, retaining their data.
 // A user-selected manual expense retains its amount, date and category and replaces the generated row.
 async function syncExpense(db, userId, profileId, id, loan) {
-  const active = loan.status === 'current' && !loan.archived && loan.includeInPlan !== false && loan.cashFlow !== false
+  const active = loan.status === 'current' && !loan.archived && personalPlan(loan) && loan.cashFlow !== false
   const manual = loan.expenseId ?? null
   const linked = await db.query(`SELECT id,rai_manual FROM financial_expense
     WHERE user_id=$1 AND loan_id=$2 ORDER BY rai_generated DESC,id FOR UPDATE`, [userId,id])
@@ -218,7 +227,19 @@ export async function saveLoan(db, scope, body, id = null) {
   requireLoan(profileId, 'Set up a financial profile before saving a loan.', 409)
   const rowId = await persistLoan(db, userId, profileId, loan, row, converting)
   const key = id ?? (isPlanned(loan.status) ? 'p-' : 'c-') + rowId
-  const changed = Object.keys(loan).filter(k => JSON.stringify(loan[k]) !== JSON.stringify(previous?.[k]))
+  const changed = Object.keys(loan).filter(k => !isDeepStrictEqual(loan[k], previous?.[k]))
+  if (loan.balance != null || previous?.balance != null) {
+    const balanceChanged = ['balance','asOf','verified','source'].some(k => changed.includes(k))
+    if (balanceChanged || converting) {
+      // History is server-owned, separate from the collections replaced on an ordinary edit.
+      const version = (row?.rai_version ?? 0) + 1
+      const observation = { version, status:loan.status, balance:loan.balance ?? null, asOf:loan.asOf ?? null,
+        source:loan.source ?? null, verified:loan.verified ?? null, recordedAt:new Date().toISOString() }
+      await db.query(
+        `INSERT INTO loan_entry(user_id,loan_key,kind,position,data)
+         VALUES ($1,$2,'balanceHistory',$3,$4::jsonb)`, [userId,key,version,JSON.stringify(observation)])
+    }
+  }
   const entries = changed.filter(k => collections.includes(k))
   if (entries.length) {
     if (previous) await db.query(
