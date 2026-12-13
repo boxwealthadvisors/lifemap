@@ -51,7 +51,7 @@ export function validateScenario(raw) {
 
 function extraFee(l, a, date, extra) {
   check((extra === l.balance ? l.canForeclose !== false : l.canPrepay !== false) && (!l.lockUntil || date >= l.lockUntil), 'Prepayment is restricted for the selected date.')
-  check(extra >= (l.minPrepayment || 0) && extra <= (l.maxPrepayment ?? Infinity), 'Amount outside the recorded prepayment limits.')
+  if (extra !== l.balance) check(extra >= (l.minPrepayment || 0) && extra <= (l.maxPrepayment ?? Infinity), 'Amount outside the recorded prepayment limits.')
   const fee = a.fees ?? (extra === l.balance ? l.foreclosureFee : l.prepaymentFee)
   check(amount(fee), 'Confirm the charge per additional payment. Enter zero only if there is no fee.')
   return fee
@@ -84,12 +84,16 @@ function strategy(list, a, ctx) {
     for (const s of order) {
       if (budget <= 0) break
       check(amount(s.fee), 'Confirm the prepayment charge for each selected loan.')
-      const extra = cash(Math.min(s.balance, budget - s.fee, s.l.maxPrepayment ?? Infinity))
-      if (extra <= 0 || extra < (s.l.minPrepayment || 0)) continue
-      extraFee(s.l, { fees:s.fee }, date, extra)
+      const settlementFee = a.fees ?? s.l.foreclosureFee ?? s.fee
+      const settle = s.l.canForeclose !== false && cash(s.balance + settlementFee) <= budget
+      const charge = settle ? settlementFee : s.fee
+      const extra = settle ? s.balance : cash(Math.min(budget - charge, s.l.maxPrepayment ?? Infinity))
+      // If closing costs more than the budget, skip the payoff instead of overspending.
+      if (extra <= 0 || (!settle && (extra >= s.balance || extra < (s.l.minPrepayment || 0)))) continue
+      extraFee({ ...s.l, balance:s.balance }, { fees:charge }, date, extra)
       s.extras.push({ date, amount:extra })
       s.balance = cash(s.balance - extra)
-      budget = cash(budget - extra - s.fee)
+      budget = cash(budget - extra - charge)
     }
   }
   return states.map(s => ({ ...s.l, prepayments: s.extras, prepaymentFee: s.fee, foreclosureFee: a.fees ?? s.l.foreclosureFee }))
@@ -202,7 +206,7 @@ function comparison(report, ctx, proposal = {}) {
   const s = report.summary
   const upfront = cash(principalPaid + fees + down)
   const liquidity = amount(ctx.liquidAssets) ? cash(ctx.liquidAssets - upfront) : null
-  return { ...s, liquidity, upfront, fees:cash(s.fees + fees), cost:cash(s.cost + fees),
+  return { ...s, personalNetWorth:s.personalNetWorth == null ? null : cash(s.personalNetWorth - upfront), liquidity, upfront, fees:cash(s.fees + fees), cost:cash(s.cost + fees),
     repayment:cash(s.repayment + fees + principalPaid), netWorth:s.netWorth == null ? null : cash(s.netWorth - upfront) }
 }
 
@@ -244,6 +248,15 @@ export function simulate(loans, context, assumptions) {
     if (replacement.principalPaid && !proposed.debtFreeDate && !proposed.principal) {
       proposed.debtFreeDate = ctx.today
       proposed.debtFreeAge = ctx.age ?? null
+    }
+    // Proposed shared liability and payment splits need fresh agreement on replacement loans.
+    if (selected.some(l => l.joint || l.entity === 'company' || l.entity === 'other'
+      || l.includeInPlan === false || l.cashFlow === false || l.netWorth === false
+      || (l.allocation ?? 100) !== 100 || (l.contribution ?? 100) !== 100)) {
+      for (const key of ['personalOutstanding','personalAnnual','personalNetWorth','personalRepaymentToIncome']) {
+        base[key] = proposed[key] = null
+      }
+      warnings.push('Comparing full loan obligations. Confirm ownership, contribution shares and personal plan exclusions before using these figures.')
     }
     const delta = {}
     for (const key of Object.keys(base)) {

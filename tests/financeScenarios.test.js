@@ -98,3 +98,26 @@ test('a planned loan with a known payment needs no invented term', () => {
   assert.equal(projected.peakDate,'2027-05-01')
   assert.ok(projected.finalPayment<=l.instalment)
 })
+
+test('rollover reserves the actual foreclosure fee and treats partial limits separately', () => {
+  const small = { ...l, annualRate:0, balance:2000, instalment:1000, foreclosureFee:300 }
+  const other = { ...small, id:'b' }
+  const below = run('strategy',{amount:1000,strategy:'custom'},[small,other])
+  assert.equal(below.proposed.fees,0)
+  assert.equal(below.proposed.repayment,4000)
+  const exact = run('strategy',{amount:1300,strategy:'custom'},[{...small,maxPrepayment:500},other])
+  assert.equal(exact.proposed.fees,300)
+  assert.equal(exact.proposed.repayment,4300)
+  const full = run('prepay',{amount:2000},[{...small,maxPrepayment:500,canPrepay:false,canForeclose:true}])
+  assert.equal(full.proposed.upfront,2300)
+})
+test('personal net worth deducts upfront cash and avoids assuming a new joint allocation', () => {
+  const inputs = {...ctx,assetsValue:400000}
+  const params = {type:'prepay',amount:10000,fees:20,loanIds:['a']}
+  const own = simulate([l],inputs,params)
+  assert.equal(own.delta.personalNetWorth,-20)
+  const joint = simulate([{...l,allocation:50}],inputs,params)
+  assert.equal(joint.delta.personalNetWorth,null)
+  assert.equal(joint.delta.netWorth,-20)
+  assert.ok(joint.warnings.some(w=>w.includes('ownership')))
+})
