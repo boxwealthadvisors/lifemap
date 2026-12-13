@@ -17,6 +17,7 @@ import {
   unassignedOf,
   num,
   parseHousehold,
+  publishPlanToStore,
 } from './planLinks'
 
 const PAGES = {
@@ -341,8 +342,8 @@ export async function loadMockupState(page, userId, options = {}) {
         loans: asList(loansRes, 'loans').map((l) => ({
           id: l.id,
           n: l.loanName || l.name || l.type || 'Loan',
-          v: num(l.principal_outstanding ?? l.amount),
-          emi: num(l.emi),
+          v: num(l.plan_principal ?? l.principal_outstanding ?? l.amount),
+          emi: num(l.plan_emi ?? l.emi),
           saved: true,
         })),
         goals: asList(goalsRes, 'goals').map((g) => {

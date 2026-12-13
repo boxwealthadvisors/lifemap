@@ -2,9 +2,35 @@ import express from 'express';
 import { body, validationResult } from 'express-validator';
 import pool from '../config/database.js';
 import { CORE_COLUMN_DEFINITIONS } from '../constants/columns.js';
+import { planAmounts } from '../loans/register.js';
 import { logActivity, softDeleteRegisterRow } from '../lib/security.js';
 
 const router = express.Router();
+
+// Do not let an older tab bypass workspace version checks or reactivate a closed liability.
+router.use(async (req, res, next) => {
+  if (!['POST','PUT','DELETE'].includes(req.method)) return next();
+  const match = req.path.match(/^\/(planned-)?loans?(?:\/(\d+))?\/?$/i);
+  if (!match) return next();
+  try {
+    const profile = req.body?.profile_id || req.body?.profileId;
+    if (req.method === 'POST' && profile) {
+      const result = await pool.query('SELECT 1 FROM financial_profile WHERE user_id=$1 AND id=$2', [req.user.id,profile]);
+      if (!result.rows.length) return res.status(403).json({ error: 'Profile unavailable.' });
+    }
+    if (match[2]) {
+      const table = match[1] ? 'planned_loan' : 'financial_loan';
+      const managed = await pool.query(
+        `SELECT 1 FROM ${table} l WHERE user_id=$1 AND id=$2 AND
+           (to_jsonb(l)->'rai_fields' <> '{}'::jsonb OR to_jsonb(l)->>'rai_status'='converted')`,
+        [req.user.id,match[2]]);
+      if (managed.rows.length) return res.status(409).json({ error: 'Open this loan in the updated Loans register.' });
+    }
+    next();
+  } catch {
+    res.status(400).json({ error: 'Check the loan and profile.' });
+  }
+});
 
 // ---------- Activity log: plan_edit ----------
 // Every successful create / update / delete on a client's plan is logged, whether the client or their
@@ -94,14 +120,9 @@ const archiveRow = (req, table, id) => softDeleteRegisterRow({
   reason: req.admin ? 'Deleted by staff from the client plan' : 'Deleted by client',
 });
 
-// Helper function to check if user has access (allows admin override)
+// Admin context contains the checked client, so the path must agree with it too.
 const checkUserAccess = (req, userId) => {
-  // Admin can access any user assigned to them (checked by adminUserContext middleware)
-  if (req.admin) {
-    return true;
-  }
-  // Regular user can only access their own data
-  return req.user && req.user.id === parseInt(userId);
+  return req.user && String(req.user.id) === String(userId);
 };
 
 const DEFAULT_ASSET_TAGS = ['Investment', 'Personal', 'Emergency', 'Retirement'];
@@ -834,7 +855,8 @@ router.get('/expense/:userId', async (req, res) => {
     }
 
     const result = await pool.query(
-      'SELECT * FROM financial_expense WHERE user_id = $1 ORDER BY created_at DESC',
+      `SELECT * FROM financial_expense e WHERE user_id = $1
+       AND (to_jsonb(e)->>'rai_inactive') IS DISTINCT FROM 'true' ORDER BY created_at DESC`,
       [userId]
     );
 
@@ -951,7 +973,9 @@ router.delete('/expense/:expenseId', async (req, res) => {
 
     // Check ownership and get loan_id if present
     const expenseCheck = await pool.query(
-      'SELECT user_id, loan_id FROM financial_expense WHERE id = $1',
+      `SELECT user_id, loan_id, to_jsonb(e)->>'rai_generated' AS generated, to_jsonb(e)->>'rai_manual' AS manual,
+          to_jsonb(e)->>'rai_inactive' AS inactive
+       FROM financial_expense e WHERE id = $1`,
       [expenseId]
     );
 
@@ -964,6 +988,9 @@ router.delete('/expense/:expenseId', async (req, res) => {
     }
 
     const loanId = expenseCheck.rows[0].loan_id;
+    if (loanId && [expenseCheck.rows[0].generated, expenseCheck.rows[0].manual, expenseCheck.rows[0].inactive].includes('true')) {
+      return res.status(409).json({ error: 'Manage this repayment in Loans.' });
+    }
 
     // Delete the expense (soft delete: archived for 90 days)
     await archiveRow(req, 'financial_expense', expenseId);
@@ -1220,14 +1247,16 @@ router.get('/loan/:userId', async (req, res) => {
     }
 
     const result = await pool.query(
-      'SELECT * FROM financial_loan WHERE user_id = $1 ORDER BY created_at DESC',
+      `SELECT * FROM financial_loan l WHERE user_id = $1
+       AND COALESCE(to_jsonb(l)->>'rai_status','current')='current'
+       AND (to_jsonb(l)->>'rai_archived') IS DISTINCT FROM 'true'
+       AND (to_jsonb(l)->'rai_fields'->>'includeInPlan') IS DISTINCT FROM 'false'
+       ORDER BY created_at DESC`,
       [userId]
     );
 
     // Map database fields to frontend field names
-    const mappedLoans = result.rows.map(loan => {
-      console.log('🔍 Raw loan from DB:', { id: loan.id, end_date: loan.end_date, end_date_type: typeof loan.end_date });
-      
+    const mappedLoans = result.rows.map(({ rai_fields, ...loan }) => {
       let loanExpiry;
       try {
         if (loan.end_date) {
@@ -1246,10 +1275,9 @@ router.get('/loan/:userId', async (req, res) => {
         loanExpiry = new Date().getFullYear() + 35;
       }
       
-      console.log('🔍 Calculated loanExpiry:', loanExpiry);
-      
       return {
         ...loan,
+        ...planAmounts(loan, rai_fields),
         id: loan.id,
         provider: loan.lender,
         lender: loan.lender,
@@ -1952,28 +1980,9 @@ router.get('/debug/schema', async (req, res) => {
       WHERE table_name = 'financial_goal' AND column_name = 'custom_data'
     `);
     
-    // Check actual data in the tables
-    const assetsData = await pool.query(`
-      SELECT id, name, custom_data 
-      FROM assets 
-      WHERE custom_data IS NOT NULL 
-      AND custom_data != '{}'::jsonb
-      LIMIT 5
-    `);
-    
-    const goalsData = await pool.query(`
-      SELECT id, name, custom_data 
-      FROM financial_goal 
-      WHERE custom_data IS NOT NULL 
-      AND custom_data != '{}'::jsonb
-      LIMIT 5
-    `);
-    
     res.json({
       assets_custom_data_column: assetsColumns.rows,
-      goals_custom_data_column: goalsColumns.rows,
-      assets_with_custom_data: assetsData.rows,
-      goals_with_custom_data: goalsData.rows
+      goals_custom_data_column: goalsColumns.rows
     });
   } catch (error) {
     console.error('❌ Schema check failed:', error);
@@ -2447,10 +2456,13 @@ router.get('/planned-loans/:userId', async (req, res) => {
       return res.status(403).json({ error: 'Access denied' });
     }
     const result = await pool.query(
-      'SELECT * FROM planned_loan WHERE user_id = $1 ORDER BY start_year NULLS LAST, created_at DESC',
+      `SELECT * FROM planned_loan l WHERE user_id = $1
+       AND COALESCE(to_jsonb(l)->>'rai_status','planned')='planned'
+       AND (to_jsonb(l)->>'rai_archived') IS DISTINCT FROM 'true'
+       ORDER BY start_year NULLS LAST, created_at DESC`,
       [userId]
     );
-    res.json({ plannedLoans: result.rows });
+    res.json({ plannedLoans: result.rows.map(({ rai_fields, ...loan }) => loan) });
   } catch (error) {
     console.error('Planned loans fetch error:', error);
     res.status(500).json({ error: 'Internal server error' });

@@ -1,6 +1,6 @@
 import { sections, validateLoan, revolving } from '../../shared/loanFields.js'
 import { project } from '../../shared/finance/project.js'
-import { cash } from '../../shared/finance/common.js'
+import { cash, periods } from '../../shared/finance/common.js'
 import { audit, loanKey, loanRow, LoanError, requireLoan } from './access.js'
 import { checkLinks, frequencies, frequency, numberOrNull, todayInIndia } from './context.js'
 
@@ -16,6 +16,21 @@ const plannedFields = {
 }
 const isPlanned = status => status === 'planned' || status === 'cancelled'
 const legacyRate = row => !row.rai_fields.rateInPoints && row.rate > 0 && row.rate < 1
+
+// The original FP calculator accepts only a liability and a monthly equivalent. Keep these
+// derived amounts separate from contractual principal and frequency used by register editors.
+export function planAmounts(row, fields) {
+  if (!fields || !Object.hasOwn(fields, 'rateInPoints')) return {}
+  const balance = numberOrNull(row.principal_outstanding)
+  const plan_principal = fields.netWorth === false ? 0 :
+    (balance == null ? null : cash(balance * (fields.allocation ?? 100) / 100))
+  const count = periods[frequency(row.frequency)]
+  const recurring = count && !revolving({ ...fields,type:row.type }) &&
+    !['custom','flexible','bullet'].includes(fields.structure)
+  const plan_emi = fields.cashFlow === false || balance === 0 || !recurring ? 0 :
+    (row.emi == null ? null : cash(Number(row.emi) * count * (fields.contribution ?? 100) / 1200))
+  return { plan_principal, plan_emi }
+}
 
 // Keep all existing money, lender, rate and term fields in the original register tables.
 function fromRow(row) {

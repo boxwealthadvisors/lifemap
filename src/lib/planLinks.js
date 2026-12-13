@@ -347,7 +347,11 @@ export function publishPlanToStore({
   const assetRows = asList(assets, 'assets')
   const workRows = asList(work, 'workAssets', 'assets', 'data')
   const expenseRows = asList(expenses, 'expenses')
-  const loanRows = asList(loans, 'loans')
+  // Never write personal plan shares or monthly equivalents back into the loan register.
+  const loanRows = asList(loans, 'loans').map(loan => {
+    if (!Object.hasOwn(loan, 'plan_principal')) return loan
+    return { ...loan, principalOutstanding: num(loan.plan_principal), emi: num(loan.plan_emi) }
+  })
   const household = parseHousehold(profile?.household)
 
   const portfolioSeries = {}

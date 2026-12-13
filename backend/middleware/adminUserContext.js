@@ -3,10 +3,6 @@ import pool from '../config/database.js';
 // Middleware to set user context for admin accessing user data
 export const setAdminUserContext = async (req, res, next) => {
   try {
-    console.log('[AdminUserContext] Request path:', req.path);
-    console.log('[AdminUserContext] Request params:', req.params);
-    console.log('[AdminUserContext] Query params:', req.query);
-    console.log('[AdminUserContext] Body:', req.body);
     
     // Get userId from query params, body, or route params
     let userId = req.query.userId || req.body.userId;

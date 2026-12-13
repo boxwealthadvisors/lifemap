@@ -12,11 +12,6 @@ const envPath = path.resolve(__dirname, '.env');
 console.log('🔎 Resolving .env at:', envPath, 'exists?', fs.existsSync(envPath));
 
 if (fs.existsSync(envPath)) {
-  // Only read .env file if it exists (for local development)
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  console.log('📄 .env file content:');
-  console.log(envContent);
-  console.log('📄 End of .env content');
   dotenv.config({ path: envPath });
 } else {
   console.log('📄 No .env file found, using environment variables from Railway');
@@ -192,6 +187,13 @@ app.post('/init-db', async (req, res) => {
 });
 
 // API routes
+if (process.env.LOANS_V2 === 'true') {
+  // The migration is deliberately manual. Never run DDL when activating a feature flag.
+  const { createLoanRouter } = await import('./loans/router.js');
+  const loans = createLoanRouter({ pool });
+  app.use('/api/loan-workspace', authenticateToken, loans);
+  app.use('/api/admin/loan-workspace', authenticateAdmin, loans);
+}
 app.use('/api', authRoutes);
 app.use('/api/financial', authenticateToken, financialRoutes);
 app.use('/api/admin', adminRoutes);
@@ -224,8 +226,8 @@ app.get('/api/oauth/demo/facebook', (req, res) => {
   });
 });
 
-// Debug route to check database schema (no auth required)
-app.get('/api/debug/schema', async (req, res) => {
+// Never expose client assets or goal values through schema diagnostics.
+app.get('/api/debug/schema', authenticateAdmin, async (req, res) => {
   try {
     console.log('🔍 Checking production database schema...');
     
@@ -243,28 +245,9 @@ app.get('/api/debug/schema', async (req, res) => {
       WHERE table_name = 'financial_goal' AND column_name = 'custom_data'
     `);
     
-    // Check actual data in the tables
-    const assetsData = await pool.query(`
-      SELECT id, name, custom_data 
-      FROM assets 
-      WHERE custom_data IS NOT NULL 
-      AND custom_data != '{}'::jsonb
-      LIMIT 5
-    `);
-    
-    const goalsData = await pool.query(`
-      SELECT id, name, custom_data 
-      FROM financial_goal 
-      WHERE custom_data IS NOT NULL 
-      AND custom_data != '{}'::jsonb
-      LIMIT 5
-    `);
-    
     res.json({
       assets_custom_data_column: assetsColumns.rows,
-      goals_custom_data_column: goalsColumns.rows,
-      assets_with_custom_data: assetsData.rows,
-      goals_with_custom_data: goalsData.rows
+      goals_custom_data_column: goalsColumns.rows
     });
   } catch (error) {
     console.error('❌ Schema check failed:', error);
