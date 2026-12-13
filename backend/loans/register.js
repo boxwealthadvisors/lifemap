@@ -188,7 +188,7 @@ async function syncExpense(db, userId, profileId, id, loan) {
   }
   if (manual) {
     const result = await db.query(`UPDATE financial_expense SET loan_id=$2,rai_manual=true,rai_inactive=$4
-      WHERE user_id=$1 AND id=$3 AND insurance_id IS NULL AND NOT rai_generated
+      WHERE user_id=$1 AND id=$3 AND (to_jsonb(financial_expense)->>'insurance_id') IS NULL AND NOT rai_generated
       AND (loan_id IS NULL OR (rai_manual AND loan_id=$2)) RETURNING id`, [userId,id,manual,!active])
     requireLoan(result.rows.length, 'That expense already has a link. Select a different expense.', 409)
     return

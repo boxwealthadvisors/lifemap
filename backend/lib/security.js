@@ -312,9 +312,9 @@ export async function softDeleteEntity({
   deletedByRole,
   deletedById,
   reason,
-}) {
+}, db = pool) {
   const purgeAfter = new Date(Date.now() + SOFT_DELETE_DAYS * 24 * 60 * 60 * 1000)
-  const result = await pool.query(
+  const result = await db.query(
     `INSERT INTO deleted_items
       (entity_type, entity_id, payload, deleted_by_role, deleted_by_id, reason, purge_after)
      VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -350,18 +350,20 @@ const LINKED_EXPENSE_COLUMN = {
  * Archive one register row into deleted_items, then delete it from the live table.
  * The caller must already have checked ownership. Returns the deleted_items row, or null when the row is gone.
  */
-export async function softDeleteRegisterRow({ table, id, deletedByRole, deletedById, reason = null }) {
+export async function softDeleteRegisterRow({ table, id, deletedByRole, deletedById, reason = null }, db = pool) {
   if (!isRegisterEntity(table)) throw new Error(`softDeleteRegisterRow: unsupported table ${table}`)
-  const snapshot = await pool.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE id = $1`, [id])
+  const snapshot = await db.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE id = $1 FOR UPDATE`, [id])
   const row = snapshot.rows[0]?.row
   if (!row) return null
 
   const payload = { ...row }
   const linkedColumn = LINKED_EXPENSE_COLUMN[table]
   if (linkedColumn) {
-    const linked = await pool.query(
-      `SELECT to_jsonb(e) AS row FROM financial_expense e WHERE e.${linkedColumn} = $1`,
-      [id]
+    // Some schemas predate insurance_id. Only archive expenses belonging to the parent owner.
+    const reference = linkedColumn === 'insurance_id' ? "to_jsonb(e)->>'insurance_id'" : 'e.loan_id'
+    const linked = await db.query(
+      `SELECT to_jsonb(e) AS row FROM financial_expense e WHERE ${reference} = $1 AND e.user_id = $2 FOR UPDATE`,
+      [String(id), row.user_id]
     )
     payload._linkedExpenses = linked.rows.map((r) => r.row)
   }
@@ -373,12 +375,13 @@ export async function softDeleteRegisterRow({ table, id, deletedByRole, deletedB
     deletedByRole,
     deletedById,
     reason,
-  })
+  }, db)
 
-  if (linkedColumn) {
-    await pool.query(`DELETE FROM financial_expense WHERE ${linkedColumn} = $1`, [id])
+  if (payload._linkedExpenses?.length) {
+    await db.query('DELETE FROM financial_expense WHERE id = ANY($1::int[]) AND user_id = $2',
+      [payload._linkedExpenses.map(e => e.id), row.user_id])
   }
-  await pool.query(`DELETE FROM ${table} WHERE id = $1`, [id])
+  await db.query(`DELETE FROM ${table} WHERE id = $1`, [id])
   return item
 }
 

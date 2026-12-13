@@ -12,6 +12,8 @@ const rows = async (query, values = []) => (await db.query(query,values)).rows
 let server, origin
 before(async () => {
   await db.exec(await sql('fixture.sql'))
+  // Some existing installations have only loan_id on expenses.
+  await db.exec('ALTER TABLE financial_expense DROP COLUMN insurance_id')
   await db.exec(`
     INSERT INTO "user"(id,admin_id) VALUES (10,1),(11,2);
     INSERT INTO financial_profile (user_id,age,work_tenure_years,current_annual_gross_income,household)

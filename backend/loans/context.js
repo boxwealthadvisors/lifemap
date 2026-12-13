@@ -38,7 +38,8 @@ export async function profileContext(db, userId) {
     ...household.filter(h => active(h?.workTill ?? h?.work_till)).map(h => h?.income),
   ].map(numberOrNull).filter(n => n != null))
   const costs = await rows(`SELECT id, COALESCE(description,subcategory,category) AS name,
-    amount, frequency, expiry::text, start_age, end_age, loan_id, insurance_id, rai_manual, rai_inactive
+    amount, frequency, expiry::text, start_age, end_age, loan_id,
+    to_jsonb(financial_expense)->>'insurance_id' AS insurance_id, rai_manual, rai_inactive
     FROM financial_expense WHERE user_id=$1 AND (loan_id IS NULL OR rai_manual) ORDER BY id`)
   const living = costs.filter(c => !c.loan_id && !c.rai_inactive && (!c.expiry || c.expiry >= today)
     && active(c.end_age) && (age == null || c.start_age == null || c.start_age <= age))

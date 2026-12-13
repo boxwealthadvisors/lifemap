@@ -2,35 +2,51 @@ import express from 'express';
 import { body, validationResult } from 'express-validator';
 import pool from '../config/database.js';
 import { CORE_COLUMN_DEFINITIONS } from '../constants/columns.js';
+import { handleLoanError, inWorkspace, positiveId, requireLoan } from '../loans/access.js';
 import { personalPlan, planAmounts } from '../loans/register.js';
 import { logActivity, softDeleteRegisterRow } from '../lib/security.js';
 
 const router = express.Router();
 
-// Do not let an older tab bypass workspace version checks or reactivate a closed liability.
-router.use(async (req, res, next) => {
-  if (!['POST','PUT','DELETE'].includes(req.method)) return next();
-  const match = req.path.match(/^\/(planned-)?loans?(?:\/(\d+))?\/?$/i);
-  if (!match) return next();
+// Share the workspace's owner lock. A legacy write must either finish before the first
+// register edit (which bumps/checks the version), or see the managed row and stop.
+async function writeLegacyPlan(req, res, work) {
+  const scope = {
+    userId: req.user.id,
+    actorId: req.admin?.id ?? req.user.id,
+    role: req.admin?.role ?? 'client',
+  };
   try {
-    const profile = req.body?.profile_id || req.body?.profileId;
-    if (req.method === 'POST' && profile) {
-      const result = await pool.query('SELECT 1 FROM financial_profile WHERE user_id=$1 AND id=$2', [req.user.id,profile]);
-      if (!result.rows.length) return res.status(403).json({ error: 'Profile unavailable.' });
-    }
-    if (match[2]) {
-      const table = match[1] ? 'planned_loan' : 'financial_loan';
-      const managed = await pool.query(
-        `SELECT 1 FROM ${table} l WHERE user_id=$1 AND id=$2 AND
-           (to_jsonb(l)->'rai_fields' <> '{}'::jsonb OR to_jsonb(l)->>'rai_status'='converted')`,
-        [req.user.id,match[2]]);
-      if (managed.rows.length) return res.status(409).json({ error: 'Open this loan in the updated Loans register.' });
-    }
-    next();
-  } catch {
-    res.status(400).json({ error: 'Check the loan and profile.' });
+    const result = await inWorkspace(pool, scope, true, work);
+    res.status(req.method === 'POST' ? 201 : 200).json(result);
+  } catch (error) {
+    handleLoanError(error, res);
   }
-});
+}
+
+async function lockLegacyRow(db, req, table, id) {
+  const { rows } = await db.query(`SELECT to_jsonb(r) AS row FROM ${table} r WHERE id=$1 FOR UPDATE`, [positiveId(id)]);
+  const row = rows[0]?.row;
+  requireLoan(row, 'Record not found.', 404);
+  requireLoan(row.user_id === req.user.id, 'Access denied.', 403);
+  if (table === 'financial_expense') {
+    requireLoan(!row.rai_inactive, 'This repayment is inactive. Reload your expenses.', 409);
+    if (row.rai_generated || row.rai_manual) {
+      // The expense screen may annotate repayments but must not overwrite their cash flow.
+      const { amount, frequency, expiry } = req.body || {};
+      requireLoan(req.method !== 'DELETE' &&
+        (amount === undefined || Number(amount) === Number(row.amount)) &&
+        (frequency === undefined || frequency === row.frequency) &&
+        (expiry === undefined || isoDateOrNull(expiry) === row.expiry),
+      'Manage this repayment in Loans.', 409);
+    }
+  } else {
+    requireLoan(!row.rai_archived && !Object.keys(row.rai_fields || {}).length &&
+      (!row.rai_status || row.rai_status === (table === 'planned_loan' ? 'planned' : 'current')),
+    'Open this loan in the updated Loans register.', 409);
+  }
+  return row;
+}
 
 // ---------- Activity log: plan_edit ----------
 // Every successful create / update / delete on a client's plan is logged, whether the client or their
@@ -112,13 +128,13 @@ router.use((req, res, next) => {
 
 // Soft delete: copy the row into deleted_items (restorable by a super admin for 90 days), then remove it
 // from the live table so the plan stays clean.
-const archiveRow = (req, table, id) => softDeleteRegisterRow({
+const archiveRow = (req, table, id, db) => softDeleteRegisterRow({
   table,
   id,
   deletedByRole: req.admin ? req.admin.role : 'client',
   deletedById: req.admin ? req.admin.id : req.user.id,
   reason: req.admin ? 'Deleted by staff from the client plan' : 'Deleted by client',
-});
+}, db);
 
 // Admin context contains the checked client, so the path must agree with it too.
 const checkUserAccess = (req, userId) => {
@@ -164,12 +180,14 @@ const asDecimalRate = (value, fallback = 0.06) => {
   return n > 1 ? n / 100 : n;
 };
 
-const latestProfileId = async (userId) => {
-  const result = await pool.query(
-    'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-    [userId]
+const loanProfileId = async (db, req) => {
+  const selected = req.body.profile_id || req.body.profileId;
+  const { rows } = await db.query(
+    'SELECT id FROM financial_profile WHERE user_id=$1 AND ($2::int IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1',
+    [req.user.id, selected ? positiveId(selected) : null]
   );
-  return result.rows[0]?.id || null;
+  requireLoan(!selected || rows.length, 'Profile unavailable.', 403);
+  return rows[0]?.id ?? null;
 };
 
 const asJson = (value) => {
@@ -895,20 +913,6 @@ router.put('/expense/:expenseId', [
     const values = [];
     let paramCount = 1;
 
-    // Check ownership
-    const expenseCheck = await pool.query(
-      'SELECT user_id FROM financial_expense WHERE id = $1',
-      [expenseId]
-    );
-
-    if (expenseCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Expense not found' });
-    }
-
-    if (expenseCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
     // Build dynamic update query - map frontend fields to database columns
     const fieldMap = {
       'description': 'description',
@@ -953,13 +957,13 @@ router.put('/expense/:expenseId', [
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    values.push(expenseId);
-    const query = `UPDATE financial_expense SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} RETURNING *`;
-    const result = await pool.query(query, values);
-
-    res.json({
-      message: 'Expense updated successfully',
-      expense: result.rows[0]
+    values.push(expenseId, req.user.id);
+    return writeLegacyPlan(req, res, async db => {
+      await lockLegacyRow(db, req, 'financial_expense', expenseId);
+      const result = await db.query(
+        `UPDATE financial_expense SET ${updates.join(', ')}, updated_at=now()
+         WHERE id=$${paramCount} AND user_id=$${paramCount + 1} RETURNING *`, values);
+      return { message: 'Expense updated successfully', expense: result.rows[0] };
     });
   } catch (error) {
     console.error('Expense update error:', error);
@@ -967,64 +971,20 @@ router.put('/expense/:expenseId', [
   }
 });
 
-router.delete('/expense/:expenseId', async (req, res) => {
-  try {
-    const { expenseId } = req.params;
-
-    // Check ownership and get loan_id if present
-    const expenseCheck = await pool.query(
-      `SELECT user_id, loan_id, to_jsonb(e)->>'rai_generated' AS generated, to_jsonb(e)->>'rai_manual' AS manual,
-          to_jsonb(e)->>'rai_inactive' AS inactive
-       FROM financial_expense e WHERE id = $1`,
-      [expenseId]
-    );
-
-    if (expenseCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Expense not found' });
-    }
-
-    if (expenseCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    const loanId = expenseCheck.rows[0].loan_id;
-    if (loanId && [expenseCheck.rows[0].generated, expenseCheck.rows[0].manual, expenseCheck.rows[0].inactive].includes('true')) {
-      return res.status(409).json({ error: 'Manage this repayment in Loans.' });
-    }
-
-    // Delete the expense (soft delete: archived for 90 days)
-    await archiveRow(req, 'financial_expense', expenseId);
-
-    // If this expense was linked to a loan, delete the associated loan as well
-    if (loanId) {
-      try {
-        console.log(`🗑️ Expense ${expenseId} was linked to loan ${loanId}, deleting loan as well`);
-        
-        // Check loan ownership before deleting
-        const loanCheck = await pool.query(
-          'SELECT user_id FROM financial_loan WHERE id = $1',
-          [loanId]
-        );
-
-        if (loanCheck.rows.length > 0 && loanCheck.rows[0].user_id === req.user.id) {
-          // Delete the loan (soft delete; any other expenses linked to it are archived with it)
-          await archiveRow(req, 'financial_loan', loanId);
-          console.log(`✅ Deleted associated loan ${loanId}`);
-        } else {
-          console.log(`⚠️ Loan ${loanId} not found or access denied, skipping loan deletion`);
-        }
-      } catch (loanError) {
-        console.error('Error deleting associated loan:', loanError);
-        // Don't fail the expense deletion if loan deletion fails
-      }
-    }
-
-    res.json({ message: 'Expense deleted successfully' });
-  } catch (error) {
-    console.error('Expense deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+router.delete('/expense/:expenseId', (req, res) => writeLegacyPlan(req, res, async db => {
+  const { expenseId } = req.params;
+  const expense = await lockLegacyRow(db, req, 'financial_expense', expenseId);
+  // Preserve the legacy cascade, but only for an unmanaged loan owned by this client.
+  let loan;
+  if (expense.loan_id) {
+    const { rows } = await db.query('SELECT id FROM financial_loan WHERE id=$1 AND user_id=$2 FOR UPDATE',
+      [expense.loan_id, req.user.id]);
+    if (rows.length) loan = await lockLegacyRow(db, req, 'financial_loan', expense.loan_id);
   }
-});
+  await archiveRow(req, 'financial_expense', expenseId, db);
+  if (loan) await archiveRow(req, 'financial_loan', loan.id, db);
+  return { message: 'Expense deleted successfully' };
+}));
 
 const LIFEMAP_EXPENSE_CATS = [
   'Housing & rent', 'Food & groceries', 'Utilities & bills', 'Transport & fuel',
@@ -1110,6 +1070,26 @@ router.post('/expense/classify', [
   }
 });
 
+// Don't expose a new legacy loan until its EMI is saved. Otherwise a concurrent
+// register edit could generate a repayment just before the legacy insert.
+async function syncLegacyRepayment(db, loan) {
+  const { user_id, profile_id, id, emi, end_date, lender } = loan;
+  if (!Number(emi) || !end_date) {
+    await db.query('DELETE FROM financial_expense WHERE user_id=$1 AND loan_id=$2', [user_id, id]);
+    return;
+  }
+  const values = [user_id, id, `Loan EMI - ${lender || 'Loan'}`.slice(0, 255), emi, end_date];
+  const result = await db.query(
+    `UPDATE financial_expense SET description=$3, amount=$4, expiry=$5, updated_at=now()
+     WHERE user_id=$1 AND loan_id=$2 RETURNING id`, values);
+  if (!result.rows.length && profile_id) {
+    await db.query(
+      `INSERT INTO financial_expense
+       (user_id, loan_id, description, amount, expiry, profile_id, frequency, category, subcategory)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Monthly', 'Debt', 'Loan EMI')`, [...values, profile_id]);
+  }
+}
+
 // Loans routes (singular)
 router.post('/loan', [
   body('lender').optional().trim().isLength({ min: 1 }),
@@ -1134,103 +1114,31 @@ router.post('/loan', [
       return res.status(400).json({ error: 'Validation failed', details: errors.array() });
     }
 
-    const lender = req.body.lender ?? req.body.provider ?? null;
-    const type = req.body.type ?? null;
-    const start_date = req.body.start_date ?? null;
-    const end_date = req.body.end_date ?? null;
-    const principal_outstanding = req.body.principal_outstanding ?? req.body.amount ?? null;
-    const rate = req.body.rate ?? req.body.interestRate ?? null;
-    const emi = req.body.emi ?? null;
-    const emi_day = req.body.emi_day ?? null;
-    const prepay_allowed = req.body.prepay_allowed ?? null;
-    const notes = req.body.notes ?? null;
-    const name = req.body.name ?? req.body.loanName ?? null;
-    const frequency = req.body.frequency ?? 'Monthly';
-
-    // Build dynamic query for loan creation
-    const fields = ['user_id'];
-    const values = [req.user.id];
-
-    // Add profile_id if provided, otherwise use a default or get the latest profile
-    const profileId = req.body.profile_id || req.body.profileId;
-    if (profileId) {
-      fields.push('profile_id');
-      values.push(profileId);
-    } else {
-      // Get the latest profile for this user
-      const profileResult = await pool.query(
-        'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-        [req.user.id]
-      );
-      if (profileResult.rows.length > 0) {
-        fields.push('profile_id');
-        values.push(profileResult.rows[0].id);
-      }
-    }
-
-    if (lender !== null && lender !== undefined) { fields.push('lender'); values.push(lender); }
-    if (type !== null && type !== undefined) { fields.push('type'); values.push(type); }
-    if (start_date !== null && start_date !== undefined) { fields.push('start_date'); values.push(start_date); }
-    if (end_date !== null && end_date !== undefined) { fields.push('end_date'); values.push(end_date); }
-    if (principal_outstanding !== null && principal_outstanding !== undefined) { fields.push('principal_outstanding'); values.push(principal_outstanding); }
-    if (rate !== null && rate !== undefined) { fields.push('rate'); values.push(rate); }
-    if (emi !== null && emi !== undefined) { fields.push('emi'); values.push(emi); }
-    if (emi_day !== null && emi_day !== undefined) { fields.push('emi_day'); values.push(emi_day); }
-    if (prepay_allowed !== null && prepay_allowed !== undefined) { fields.push('prepay_allowed'); values.push(prepay_allowed); }
-    if (notes !== null && notes !== undefined) { fields.push('notes'); values.push(notes); }
-    if (name !== null && name !== undefined) { fields.push('name'); values.push(name); }
-    if (frequency !== null && frequency !== undefined) { fields.push('frequency'); values.push(frequency); }
-
-    const placeholders = fields.map((_, index) => `$${index + 1}`).join(', ');
-    const query = `INSERT INTO financial_loan (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
-    
-    const result = await pool.query(query, values);
-    const newLoan = result.rows[0];
-
-    // If loan has EMI and expiry (end_date), create corresponding expense
-    if (emi && end_date) {
-      try {
-        // Get profile_id for the expense
-        let expenseProfileId = profileId;
-        if (!expenseProfileId) {
-          const profileResult = await pool.query(
-            'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-            [req.user.id]
-          );
-          if (profileResult.rows.length > 0) {
-            expenseProfileId = profileResult.rows[0].id;
-          }
-        }
-
-        if (expenseProfileId) {
-          // Create expense with EMI amount and expiry matching loan
-          const expenseFields = ['user_id', 'profile_id', 'loan_id', 'description', 'amount', 'frequency', 'expiry', 'category', 'subcategory'];
-          const expenseValues = [
-            req.user.id,
-            expenseProfileId,
-            newLoan.id,
-            `Loan EMI - ${lender || 'Loan'}`,
-            emi,
-            'Monthly',
-            end_date,
-            'Debt',
-            'Loan EMI'
-          ];
-          const expensePlaceholders = expenseValues.map((_, index) => `$${index + 1}`).join(', ');
-          const expenseQuery = `INSERT INTO financial_expense (${expenseFields.join(', ')}) VALUES (${expensePlaceholders}) RETURNING *`;
-          
-          await pool.query(expenseQuery, expenseValues);
-          console.log(`✅ Created expense for loan ${newLoan.id}`);
-        }
-      } catch (expenseError) {
-        console.error('Error creating expense for loan:', expenseError);
-        // Don't fail the loan creation if expense creation fails
-      }
-    }
-
-    res.status(201).json({
-      message: 'Loan created successfully',
-      loan: newLoan
+    return writeLegacyPlan(req, res, async db => {
+      const data = {
+        user_id: req.user.id,
+        profile_id: await loanProfileId(db, req),
+        lender: req.body.lender ?? req.body.provider,
+        type: req.body.type,
+        start_date: req.body.start_date,
+        end_date: req.body.end_date,
+        principal_outstanding: req.body.principal_outstanding ?? req.body.amount,
+        rate: req.body.rate ?? req.body.interestRate,
+        emi: req.body.emi,
+        emi_day: req.body.emi_day,
+        prepay_allowed: req.body.prepay_allowed,
+        notes: req.body.notes,
+        name: req.body.name ?? req.body.loanName,
+        frequency: req.body.frequency ?? 'Monthly',
+      };
+      const fields = Object.keys(data).filter(key => data[key] != null);
+      const placeholders = fields.map((_, i) => '$' + (i + 1));
+      const result = await db.query(
+        `INSERT INTO financial_loan (${fields.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`,
+        fields.map(key => data[key]));
+      const loan = result.rows[0];
+      await syncLegacyRepayment(db, loan);
+      return { message: 'Loan created successfully', loan };
     });
   } catch (error) {
     console.error('Loan creation error:', error);
@@ -1330,20 +1238,6 @@ router.put('/loan/:loanId', [
     const values = [];
     let paramCount = 1;
 
-    // Check ownership
-    const loanCheck = await pool.query(
-      'SELECT user_id FROM financial_loan WHERE id = $1',
-      [loanId]
-    );
-
-    if (loanCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Loan not found' });
-    }
-
-    if (loanCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
     // Build dynamic update query with field mapping
     const loanColumns = new Set([
       'lender', 'type', 'start_date', 'end_date', 'principal_outstanding',
@@ -1370,75 +1264,15 @@ router.put('/loan/:loanId', [
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    values.push(loanId);
-    const query = `UPDATE financial_loan SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} RETURNING *`;
-    const result = await pool.query(query, values);
-    const updatedLoan = result.rows[0];
-
-    // Handle expense creation/update for loan EMI
-    try {
-      // Get the updated loan data (including EMI and end_date)
-      const loanData = await pool.query(
-        'SELECT emi, end_date, lender, user_id FROM financial_loan WHERE id = $1',
-        [loanId]
-      );
-      
-      if (loanData.rows.length > 0) {
-        const loan = loanData.rows[0];
-        const emi = loan.emi;
-        const end_date = loan.end_date;
-        const lender = loan.lender;
-        
-        // Check if expense already exists for this loan
-        const existingExpense = await pool.query(
-          'SELECT id FROM financial_expense WHERE loan_id = $1',
-          [loanId]
-        );
-        
-        if (emi && end_date) {
-          // Get profile_id for the expense
-          const profileResult = await pool.query(
-            'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-            [loan.user_id]
-          );
-          
-          if (profileResult.rows.length > 0) {
-            const profileId = profileResult.rows[0].id;
-            
-            if (existingExpense.rows.length > 0) {
-              // Update existing expense
-              await pool.query(
-                `UPDATE financial_expense 
-                 SET amount = $1, expiry = $2, description = $3, updated_at = NOW() 
-                 WHERE loan_id = $4`,
-                [emi, end_date, `Loan EMI - ${lender || 'Loan'}`, loanId]
-              );
-              console.log(`✅ Updated expense for loan ${loanId}`);
-            } else {
-              // Create new expense
-              await pool.query(
-                `INSERT INTO financial_expense 
-                 (user_id, profile_id, loan_id, description, amount, frequency, expiry, category, subcategory) 
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-                [loan.user_id, profileId, loanId, `Loan EMI - ${lender || 'Loan'}`, emi, 'Monthly', end_date, 'Debt', 'Loan EMI']
-              );
-              console.log(`✅ Created expense for loan ${loanId}`);
-            }
-          }
-        } else if (existingExpense.rows.length > 0) {
-          // If EMI or end_date is removed, delete the expense
-          await pool.query('DELETE FROM financial_expense WHERE loan_id = $1', [loanId]);
-          console.log(`✅ Deleted expense for loan ${loanId} (EMI or expiry removed)`);
-        }
-      }
-    } catch (expenseError) {
-      console.error('Error handling expense for loan update:', expenseError);
-      // Don't fail the loan update if expense handling fails
-    }
-
-    res.json({
-      message: 'Loan updated successfully',
-      loan: updatedLoan
+    values.push(loanId, req.user.id);
+    return writeLegacyPlan(req, res, async db => {
+      await lockLegacyRow(db, req, 'financial_loan', loanId);
+      const result = await db.query(
+        `UPDATE financial_loan SET ${updates.join(', ')}, updated_at=now()
+         WHERE id=$${paramCount} AND user_id=$${paramCount + 1} RETURNING *`, values);
+      const loan = result.rows[0];
+      await syncLegacyRepayment(db, loan);
+      return { message: 'Loan updated successfully', loan };
     });
   } catch (error) {
     console.error('Loan update error:', error);
@@ -1446,39 +1280,12 @@ router.put('/loan/:loanId', [
   }
 });
 
-router.delete('/loan/:loanId', async (req, res) => {
-  try {
-    const { loanId } = req.params;
-    console.log('🗑️ Loan deletion request for ID:', loanId, 'by user:', req.user.id);
-
-    // Check ownership
-    const loanCheck = await pool.query(
-      'SELECT user_id FROM financial_loan WHERE id = $1',
-      [loanId]
-    );
-
-    if (loanCheck.rows.length === 0) {
-      console.log('❌ Loan not found with ID:', loanId);
-      return res.status(404).json({ error: 'Loan not found' });
-    }
-
-    if (loanCheck.rows[0].user_id !== req.user.id) {
-      console.log('❌ Access denied for loan ID:', loanId);
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    console.log('✅ Proceeding with deletion of loan ID:', loanId);
-
-    // Soft delete: the loan and its linked expenses are archived together, then removed from the live tables
-    await archiveRow(req, 'financial_loan', loanId);
-    console.log('✅ Loan deleted successfully:', loanId);
-
-    res.json({ message: 'Loan deleted successfully' });
-  } catch (error) {
-    console.error('❌ Loan deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/loan/:loanId', (req, res) => writeLegacyPlan(req, res, async db => {
+  const { loanId } = req.params;
+  await lockLegacyRow(db, req, 'financial_loan', loanId);
+  await archiveRow(req, 'financial_loan', loanId, db);
+  return { message: 'Loan deleted successfully' };
+}));
 
 // Plural aliases for Life Sheet frontend compatibility
 router.post('/goals', (req, res, next) => {
@@ -1536,41 +1343,9 @@ router.put('/loans/:loanId', (req, res, next) => {
   router.handle(req, res, next);
 });
 
-router.delete('/loans/:loanId', async (req, res) => {
-  // Forward to the singular route handler
+router.delete('/loans/:loanId', (req, res, next) => {
   req.url = `/loan/${req.params.loanId}`;
-  req.params = { loanId: req.params.loanId };
-  
-  // Call the loan delete handler directly
-  try {
-    const { loanId } = req.params;
-    console.log('🗑️ Loan deletion request (plural route) for ID:', loanId, 'by user:', req.user.id);
-
-    // Check ownership
-    const loanCheck = await pool.query(
-      'SELECT user_id FROM financial_loan WHERE id = $1',
-      [loanId]
-    );
-
-    if (loanCheck.rows.length === 0) {
-      console.log('❌ Loan not found with ID:', loanId);
-      return res.status(404).json({ error: 'Loan not found' });
-    }
-
-    if (loanCheck.rows[0].user_id !== req.user.id) {
-      console.log('❌ Access denied for loan ID:', loanId);
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    console.log('✅ Proceeding with deletion of loan ID:', loanId);
-    await archiveRow(req, 'financial_loan', loanId);
-    console.log('✅ Loan deleted successfully:', loanId);
-
-    res.json({ message: 'Loan deleted successfully' });
-  } catch (error) {
-    console.error('❌ Loan deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
+  router.handle(req, res, next);
 });
 
 // ==================== ASSET ROUTES ====================
@@ -2431,22 +2206,17 @@ const plannedLoanFields = (body) => ({
   notes: body.notes ?? null
 });
 
-router.post('/planned-loan', async (req, res) => {
-  try {
-    const profileId = req.body.profile_id || req.body.profileId || await latestProfileId(req.user.id);
-    const row = plannedLoanFields(req.body);
-    const result = await pool.query(
-      `INSERT INTO planned_loan
-        (user_id, profile_id, lender, name, type, principal, rate, emi, frequency, start_year, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [req.user.id, profileId, row.lender, row.name, row.type, row.principal, row.rate, row.emi, row.frequency, row.start_year, row.notes]
-    );
-    res.status(201).json({ plannedLoan: result.rows[0] });
-  } catch (error) {
-    console.error('Planned loan create error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.post('/planned-loan', (req, res) => writeLegacyPlan(req, res, async db => {
+  const profileId = await loanProfileId(db, req);
+  const row = plannedLoanFields(req.body);
+  const result = await db.query(
+    `INSERT INTO planned_loan
+      (user_id, profile_id, lender, name, type, principal, rate, emi, frequency, start_year, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    [req.user.id, profileId, row.lender, row.name, row.type, row.principal, row.rate, row.emi, row.frequency, row.start_year, row.notes]
+  );
+  return { plannedLoan: result.rows[0] };
+}));
 
 router.get('/planned-loans/:userId', async (req, res) => {
   try {
@@ -2476,10 +2246,6 @@ router.get('/planned-loans/:userId', async (req, res) => {
 router.put('/planned-loan/:loanId', async (req, res) => {
   try {
     const { loanId } = req.params;
-    const ownership = await pool.query('SELECT user_id FROM planned_loan WHERE id = $1', [loanId]);
-    if (ownership.rows.length === 0) return res.status(404).json({ error: 'Planned loan not found' });
-    if (ownership.rows[0].user_id !== req.user.id) return res.status(403).json({ error: 'Access denied' });
-
     const allowed = ['lender', 'name', 'type', 'principal', 'rate', 'emi', 'frequency', 'start_year', 'notes', 'prov', 'cat', 'bal', 'freq', 'start'];
     const map = { prov: 'lender', cat: 'type', bal: 'principal', freq: 'frequency', start: 'start_year' };
     const updates = [];
@@ -2495,31 +2261,26 @@ router.put('/planned-loan/:loanId', async (req, res) => {
       used.add(col);
     }
     if (!updates.length) return res.status(400).json({ error: 'No fields to update' });
-    values.push(loanId);
-    const result = await pool.query(
-      `UPDATE planned_loan SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${n} RETURNING *`,
-      values
-    );
-    res.json({ plannedLoan: result.rows[0] });
+    values.push(loanId, req.user.id);
+    return writeLegacyPlan(req, res, async db => {
+      await lockLegacyRow(db, req, 'planned_loan', loanId);
+      const result = await db.query(
+        `UPDATE planned_loan SET ${updates.join(', ')}, updated_at=now()
+         WHERE id=$${n} AND user_id=$${n + 1} RETURNING *`, values);
+      return { plannedLoan: result.rows[0] };
+    });
   } catch (error) {
     console.error('Planned loan update error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-router.delete('/planned-loan/:loanId', async (req, res) => {
-  try {
-    const { loanId } = req.params;
-    const ownership = await pool.query('SELECT user_id FROM planned_loan WHERE id = $1', [loanId]);
-    if (ownership.rows.length === 0) return res.status(404).json({ error: 'Planned loan not found' });
-    if (ownership.rows[0].user_id !== req.user.id) return res.status(403).json({ error: 'Access denied' });
-    await archiveRow(req, 'planned_loan', loanId);
-    res.json({ message: 'Planned loan deleted successfully' });
-  } catch (error) {
-    console.error('Planned loan delete error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/planned-loan/:loanId', (req, res) => writeLegacyPlan(req, res, async db => {
+  const { loanId } = req.params;
+  await lockLegacyRow(db, req, 'planned_loan', loanId);
+  await archiveRow(req, 'planned_loan', loanId, db);
+  return { message: 'Planned loan deleted successfully' };
+}));
 
 router.post('/planned-loans', (req, res, next) => {
   req.url = '/planned-loan';
