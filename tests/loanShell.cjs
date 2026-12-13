@@ -16,6 +16,8 @@ const context = { today:'2026-12-13', age:38, retirementAge:60, annualIncome:120
 const loan = { id:'c-1', version:1, name, type:'New car loan', borrower:'Test Person', lender:'Local test',
   balance:100000, asOf:context.today, status:'current', instalment:5000, frequency:'monthly', structure:'emi',
   method:'reducing', annualRate:9, rateType:'fixed', verified:true, secured:true, currency:'INR', prepaymentFee:0 }
+const priorView = {label:'Prior view',view:'Documentation',scope:'current',cols:['name','balance','documentCount'],
+  sort:'name',query:'',reverse:false,group:'',filter:'',value:''}
 const fixture = {
   '/api/profile':{ user:{ id:1, name:'Test Person', email:'demo@example.invalid' } },
   '/api/financial/profile/1':{profile},
@@ -25,7 +27,9 @@ const fixture = {
   '/api/financial/goals/1':{ goals:[] },
   '/api/financial/expense/1':{ expenses:[] },
   '/api/financial/insurance/1':{ insurance:[], insurances:[] },
-  '/api/loan-workspace':{context, loans:[loan], actions:[], scenarios:[], preferences:{}},
+  '/api/loan-workspace':{context, loans:[{...loan,documentCount:2}], actions:[], scenarios:[],
+    preferences:{views:[priorView],preferred:priorView.label}},
+  '/api/loan-workspace/loans/c-1':loan,
 }
 const routes = ['/', '/assets', '/work-assets', '/goals', '/expenses', '/insurance', '/loans']
 
@@ -116,6 +120,28 @@ async function main() {
     assert.ok(apiCalls.includes('/api/loan-workspace'))
     console.log('Signed-in FP summary and transition to Loans passed')
 
+    const checkDocuments = async enabled => {
+      const view = workspace.getByLabel('Register view')
+      assert.equal(await view.inputValue(), 'saved-Prior view')
+      assert.equal(await view.locator('option').filter({hasText:'Documentation'}).count(),Number(enabled))
+      assert.equal(await workspace.locator('th').filter({hasText:'Documents'}).count(),Number(enabled))
+      assert.equal(await workspace.locator('[aria-label="Has documents"]').count() > 0,enabled)
+      const columns = workspace.getByRole('button',{name:'Columns',exact:true})
+      await columns.click()
+      assert.equal(await workspace.locator('.lr-options label').filter({hasText:'Documents'}).count(),Number(enabled))
+      await columns.click()
+      await workspace.locator('button.lr-name').first().click()
+      const tabs = workspace.locator('.lr-record-tabs')
+      await tabs.waitFor()
+      assert.equal(await tabs.getByText('Documents',{exact:true}).count(),Number(enabled))
+      assert.equal(await workspace.locator('.lr-tab-select option[value="4"]').count(),Number(enabled))
+      assert.equal(await workspace.locator('.lr-tab-select option[value="5"]').innerText(),'Activity')
+      await tabs.getByText('Activity',{exact:true}).click()
+      await workspace.getByText('Balance history',{exact:true}).waitFor()
+      await workspace.getByRole('button',{name:'Close details'}).click()
+    }
+    await checkDocuments(false)
+
     const shape = async (width,label) => {
       await p.setViewportSize({width,height:900})
       const diff = await p.evaluate(()=>new Promise(resolve=>{
@@ -150,9 +176,13 @@ async function main() {
     assert.match(await workspace.innerText(),/1,00,000/)
     console.log('What-if comparison leaves Register unchanged')
 
+    fixture['/api/loan-workspace'].documentsEnabled = true
     await goto('/loans')
     await workspace.getByText(name,{exact:true}).first().waitFor()
     assert.equal(await p.locator('iframe').count(),0)
+    await checkDocuments(true)
+    fixture['/api/loan-workspace'].documentsEnabled = false
+    console.log('Document controls require enabled storage, preserving saved views and Activity')
     const checks = [['/assets','Asset register'],['/work-assets','Work asset register'],['/goals','Goal register'],['/expenses','Expense register']]
     for(const [path,title] of checks){
       await goto(path)

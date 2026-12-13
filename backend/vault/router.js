@@ -2,7 +2,6 @@ import process from 'node:process'
 import { Buffer } from 'node:buffer'
 import express from 'express'
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
-import sharp from 'sharp'
 import { ownedLoan, inWorkspace, requireLoan as check, handleLoanError, audit } from '../loans/access.js'
 
 const maxSize = 5 * 1024 * 1024
@@ -58,6 +57,7 @@ async function image(req, name) {
   )
   let data
   try {
+    const { default: sharp } = await import('sharp')
     const img = sharp(req.body, { limitInputPixels: 20e6, failOn: 'warning' })
     const info = await img.metadata()
     if (info.format === mime.slice(6) && !(info.pages > 1)) {

@@ -9,7 +9,8 @@ import { savedWork, savePreferences, saveImprovement, scenarioAssumptions } from
 export function createLoanRouter({ pool, localVault }) {
   const router = express.Router()
   router.use(loanScope(pool))
-  router.use('/loans/:id/documents', documentRouter(pool,localVault))
+  // Only the isolated preview injects a temporary vault. Production storage is disabled.
+  router.use('/loans/:id/documents', documentRouter(pool,localVault?.local ? localVault : { keyHex: '' }))
 
   function run(write, handler) {
     return async (req, res) => {
@@ -28,7 +29,7 @@ export function createLoanRouter({ pool, localVault }) {
   })
   router.get('/',run(false, async (db,scope) => {
     const data = await portfolio(db,scope.userId,true)
-    return { ...data, ...await savedWork(db,scope,data) }
+    return { ...data, ...await savedWork(db,scope,data), documentsEnabled: localVault?.local === true }
   }))
   router.get('/loans/:id',run(false,(db,s,req) => getLoan(db,s.userId,req.params.id)))
   router.post('/loans',run(true,(db,s,req) => saveLoan(db,s,req.body)))

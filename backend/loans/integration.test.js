@@ -46,7 +46,7 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
   const admin = generateAdminToken(1,'admin','a')
   const app = express()
   app.use(express.json())
-  const workspace = createLoanRouter({pool,localVault:{ keyHex:'' }})
+  const workspace = createLoanRouter({pool})
   app.use('/api/loan-workspace',authenticateToken,workspace)
   app.use('/api/admin/loan-workspace',authenticateAdmin,workspace)
   app.use('/api/financial',authenticateToken,financial)
@@ -69,6 +69,8 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
     name:'Synthetic quarterly loan',balance:60000,allocation:25,contribution:50,instalment:9000,
     annualRate:9,frequency:'quarterly',structure:'emi',method:'reducing',
   })
+  assert.equal((await api(client,'loan-workspace')).documentsEnabled,false)
+  await api(client,'loan-workspace/loans/'+l.id+'/documents',503)
   const legacy = await api(client,'financial/loans/10')
   assert.equal(legacy.loans.length,1)
   assert.deepEqual((await api(admin,'admin/financial/loan/10?userId=10')).loans, legacy.loans)

@@ -14,6 +14,7 @@ import { date, money, exportCsv, percent } from './insights'
 import Documents from './Documents'
 
 const allTypes = Object.values(classifications).flat()
+const documentsTab = 4
 const sectionNotes = {
   'Ownership & allocation':
     'Shares describe your planning allocation. Portfolio totals show the full recorded debt. A guarantor is not counted as a borrower.',
@@ -344,13 +345,16 @@ function Details({ loan, p, tab, context }) {
     </div>
   )
 }
-export default function Record({ initial, dismiss, navigate, api, context, refresh, notify }) {
+export default function Record({ initial, dismiss, navigate, api, context, refresh, notify, documentsEnabled }) {
   const ref = useRef(null),
     loaded = useRef(false)
   const [requestId] = useState(() => (initial.id ? undefined : crypto.randomUUID()))
   const [loan, setLoan] = useState(initial.id ? null : { name: '', currency: 'INR', status: initial.status })
-  const [tab, setTab] = useState(editorTab(initial.field)),
+  const [selectedTab, setTab] = useState(editorTab(initial.field)),
     [expanded, expand] = useState(false)
+  // Keep the section IDs used by the field definitions and both navigation controls.
+  const visibleTabs = [...tabs.entries()].filter(([id]) => documentsEnabled === true || id !== documentsTab)
+  const tab = selectedTab === documentsTab && documentsEnabled !== true ? 0 : selectedTab
   const [dirty, mark] = useState(false),
     [error, fail] = useState(''),
     [busy, setBusy] = useState(false)
@@ -477,7 +481,7 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
               ))}
             </div>
             <nav className="lr-record-tabs">
-              {tabs.map((s, i) => (
+              {visibleTabs.map(([i, s]) => (
                 <button key={s} aria-pressed={i === tab} onClick={() => switchTab(i)}>
                   {s}
                 </button>
@@ -489,7 +493,7 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
               value={tab}
               onChange={(e) => switchTab(+e.target.value)}
             >
-              {tabs.map((s, i) => (
+              {visibleTabs.map(([i, s]) => (
                 <option key={s} value={i}>
                   {s}
                 </option>
@@ -536,7 +540,7 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
                 </datalist>
               </>
             )}
-            {tab === 4 ? (
+            {tab === documentsTab ? (
               loan.id && !loan.archived ? (
                 <Documents id={loan.id} api={api} refresh={refresh} />
               ) : (

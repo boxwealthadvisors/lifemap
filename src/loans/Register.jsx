@@ -102,7 +102,7 @@ function format(k, v) {
   if (['nextDue', 'asOf', 'closureDate', 'startDate', 'closedDate'].includes(k)) return date(v)
   return String(v)
 }
-function Flag({ l }) {
+function Flag({ l, documentsEnabled }) {
   const text = l.archived
     ? 'Archived'
     : l.overdue > 0
@@ -117,7 +117,7 @@ function Flag({ l }) {
   return (
     <>
       {text && <span className={'lr-flag ' + text.toLowerCase()}>{text}</span>}
-      {l.documentCount > 0 && <Paperclip size={12} aria-label="Has documents" />}
+      {documentsEnabled === true && l.documentCount > 0 && <Paperclip size={12} aria-label="Has documents" />}
     </>
   )
 }
@@ -180,6 +180,7 @@ export default function Register({
   notify,
   refresh,
   add,
+  documentsEnabled,
 }) {
   const saved = Array.isArray(preferences?.views) ? preferences.views.filter(validConfig) : []
   const [config, setConfig] = useState(
@@ -194,7 +195,13 @@ export default function Register({
   const [windowDays, setWindowDays] = useState(preferences?.windowDays || '7')
   const noticeWindow = preferences?.windowDays ?? '7'
   const noticeLimit = Date.parse(context.today) + Number(noticeWindow) * 86400000
-  const { cols, scope, sort, reverse, group, query, filter, value } = config
+  const { scope, sort, reverse, group, query, filter, value } = config
+  // Restrict the displayed and exported columns without rewriting saved preferences.
+  const canShow = (key) => documentsEnabled === true || key !== 'documentCount'
+  const cols = config.cols.filter(canShow)
+  const columnOptions = [...cols, ...Object.keys(headings).filter((k) => canShow(k) && !cols.includes(k))]
+  const presets = Object.keys(views).filter((v) => documentsEnabled === true || v !== 'Documentation')
+  const view = presets.includes(config.view) ? config.view : 'Custom'
   const summary = snapshot.summary
   const rows = useMemo(() => buildRows(all, snapshot, context), [all, snapshot, context])
   const active = rows.filter((l) => (scope === 'archive' ? l.archived : !l.archived && l.status === scope))
@@ -318,7 +325,7 @@ export default function Register({
         >
           <strong>{l.name || 'Unnamed loan'}</strong>
           <span>
-            {l.type || 'Type missing'} <Flag l={l} />
+            {l.type || 'Type missing'} <Flag l={l} documentsEnabled={documentsEnabled} />
           </span>
         </button>
       )
@@ -416,13 +423,13 @@ export default function Register({
           </label>
           <select
             aria-label="Register view"
-            value={config.label ? 'saved-' + config.label : config.view}
+            value={config.label ? 'saved-' + config.label : view}
             onChange={(e) => choose(e.target.value)}
           >
-            {Object.keys(views).map((v) => (
+            {presets.map((v) => (
               <option key={v}>{v}</option>
             ))}
-            {config.view === 'Custom' && <option>Custom</option>}
+            {!config.label && view === 'Custom' && <option>Custom</option>}
             {saved.map((v) => (
               <option key={v.label} value={'saved-' + v.label}>
                 {v.label}
@@ -532,7 +539,7 @@ export default function Register({
             {panel === 'Columns' && (
               <>
                 <small>Up to eight columns</small>
-                {[...cols, ...Object.keys(headings).filter((k) => !cols.includes(k))].map((k, i) => (
+                {columnOptions.map((k, i) => (
                   <span key={k}>
                     <label>
                       <input
@@ -692,7 +699,7 @@ export default function Register({
                     <button className="lr-mobile" key={l.id} onClick={() => openLoan(l.id)}>
                       <b>{l.name}</b>
                       <span className="lr-tags">
-                        <Flag l={l} />
+                        <Flag l={l} documentsEnabled={documentsEnabled} />
                       </span>
                       <ChevronRight size={16} />
                       <small>{[l.lender, l.type].filter(Boolean).join(' · ')}</small>
