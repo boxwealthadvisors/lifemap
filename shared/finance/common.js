@@ -37,4 +37,3 @@ export const annualRate = l => l.method === 'free' ? 0 : l.annualRate
 export const isActive = loan => !loan.archived && ['current', 'planned'].includes(loan.status)
 export const unique = list => [...new Set(list)]
 export const recordDate = list => [...(list || [])].sort((a, b) => a.date.localeCompare(b.date))
-

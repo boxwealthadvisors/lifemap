@@ -191,6 +191,9 @@ export default function Register({
     [error, setError] = useState(''),
     [saving, setSaving] = useState(false)
   const [landing, setLanding] = useState(preferences?.landing || 'Register')
+  const [windowDays, setWindowDays] = useState(preferences?.windowDays || '7')
+  const noticeWindow = preferences?.windowDays ?? '7'
+  const noticeLimit = Date.parse(context.today) + Number(noticeWindow) * 86400000
   const { cols, scope, sort, reverse, group, query, filter, value } = config
   const summary = snapshot.summary
   const rows = useMemo(() => buildRows(all, snapshot, context), [all, snapshot, context])
@@ -255,7 +258,7 @@ export default function Register({
     const name = label.trim()
     if (!name) return
     const views = [...saved.filter((v) => v.label !== name), { ...config, label: name }]
-    store({ views, preferred: name, landing })
+    store({ views, preferred: name, landing, windowDays })
     setConfig({ ...config, label: name })
   }
   const rearrange = (k, delta) => {
@@ -277,7 +280,8 @@ export default function Register({
             : null
           : raw
       if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Enter a number.')
-      await api('/loans/' + id, 'PUT', { ...loan, [key]: value })
+      const unverified = key==='balance' && value!==loan.balance ? {verified:false,verifiedAt:null} : {}
+      await api('/loans/' + id, 'PUT', { ...loan, ...unverified, [key]: value })
       await refresh()
       setEdit(null)
       notify('Loan updated')
@@ -376,6 +380,10 @@ export default function Register({
           </div>
         ))}
       </div>
+      {rows.filter(l=>!l.archived && l.status!=='cancelled' && l.reminderDue && Date.parse(l.reminderDue)<=noticeLimit)
+        .map(l=><button key={'reminder-'+l.id} className="lr-callout" onClick={()=>openLoan(l.id,'reminders')}>
+          Reminder · {l.name} · {date(l.reminderDue)} <ChevronRight size={15}/>
+        </button>)}
       {pending.map((l) => (
         <button key={l.id} className="lr-callout" onClick={() => openLoan(l.id)}>
           Did you take out {l.name}? Review, confirm or defer this loan <ChevronRight size={15} />
@@ -571,6 +579,13 @@ export default function Register({
                     ))}
                   </select>
                 </label>
+                <label>Show reminders
+                  <select aria-label="Show reminders" value={windowDays} onChange={e=>setWindowDays(e.target.value)}>
+                    <option value="off">Off</option><option value="0">When due</option>
+                    <option value="7">7 days ahead</option><option value="30">30 days ahead</option>
+                  </select>
+                </label>
+                <button className="lr-btn" disabled={saving} onClick={()=>store({landing,windowDays})}>Save preferences</button>
                 <button className="lr-btn primary" disabled={!label.trim() || saving} onClick={saveView}>
                   Save as default
                 </button>
@@ -579,7 +594,8 @@ export default function Register({
                   onClick={() => {
                     setConfig(defaults)
                     setLanding('Register')
-                    store({ landing: 'Register', preferred: null })
+                    setWindowDays('7')
+                    store({ landing: 'Register', preferred: null, windowDays:'7' })
                   }}
                 >
                   Restore defaults

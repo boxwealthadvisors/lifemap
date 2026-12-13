@@ -131,6 +131,12 @@ export async function savePreferences(db, scope, body) {
   requireLoan(body && typeof body === 'object' && !Array.isArray(body) && validSettings(body)
     && Buffer.byteLength(JSON.stringify(body)) <= 49152, 'Invalid or oversized view preferences.')
   const { version, ...settings } = body
+  requireLoan(settings.landing == null || ['Register','Analytics','Improvement'].includes(settings.landing), 'Choose a Loans section.')
+  requireLoan(settings.windowDays == null || ['off','0','7','30'].includes(settings.windowDays), 'Choose a reminder window.')
+  requireLoan(settings.views == null || (Array.isArray(settings.views) && settings.views.every(v =>
+    v && typeof v === 'object' && ['label','query','sort','group','scope','filter','value','view'].every(k =>
+      v[k] == null || typeof v[k] === 'string') &&
+    (!v.cols || (Array.isArray(v.cols) && v.cols.length <= 8 && v.cols.every(k => typeof k === 'string'))))), 'Check your saved views.')
   requireLoan(version == null || Number.isInteger(version), 'Check the view version.')
   const { rows } = await db.query(
     `INSERT INTO loan_preference(user_id,actor_role,actor_id,settings) VALUES ($1,$2,$3,$4::jsonb)

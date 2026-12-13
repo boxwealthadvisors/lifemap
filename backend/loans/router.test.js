@@ -113,6 +113,7 @@ test('transactions preserve private details, reconcile repayments and reject dup
   const payment = {date:'2025-01-01',principal:900,interest:100,reference:'Bank 41'}
   const inputs = { ...loan,goalId:1,goalFunding:90000,notes:'Statement',accountSuffix:'1234',
     payments:[payment],participants:[{name:'Partner',role:'co-borrower'}],rates:[{date:'2025-02-05',rate:8.25}],
+    reminders:[{type:'custom',date:'2026-12-01',done:true},{type:'instalment',date:'2026-12-19',note:'Check payment'}],
     collateral:[{type:'Car',assetId:1,insuranceId:1}],comments:[{date:'2025-01-01',note:'Verify'}] }
   await request('/loans','POST',{...inputs,payments:[payment,payment]},400)
   await request('/loans','POST',{...inputs,payments:[payment,{...payment,principal:950}]},400)
@@ -123,7 +124,10 @@ test('transactions preserve private details, reconcile repayments and reject dup
   assert.equal(saved.documentCount,0)
   const list = (await request('/')).loans.find(l=>l.id===saved.id)
   assert.equal(list.notes,undefined)
+  assert.equal(list.reminderDue,'2026-12-19')
+  assert.equal(list.reminders,undefined)
   const updated = await request('/loans/'+saved.id,'PUT',{...list,instalment:6500})
+  assert.equal(updated.reminders.length,2)
   assert.equal(updated.comments.length,1)
   assert.equal(updated.notes,'Statement')
   assert.equal(updated.accountSuffix,'1234')
@@ -204,7 +208,8 @@ test('a recurring loan without dates reuses its original linked expense after ar
 })
 
 test('actor-specific views and signed-in scenario/action lifecycle', async () => {
-  const settings = await request('/preferences','PUT',{landing:'Analytics',views:[{name:'Active'}]})
+  await request('/preferences','PUT',{windowDays:'-5'},400)
+  const settings = await request('/preferences','PUT',{landing:'Analytics',windowDays:'7',views:[{name:'Active'}]})
   assert.deepEqual((await request('/')).preferences,settings)
   assert.deepEqual((await request('/?userId=10','GET',undefined,200,'advisor')).preferences,{})
   await request('/preferences','PUT',{landing:'Register'},409)

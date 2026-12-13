@@ -69,6 +69,13 @@ async function completeLoans(db, userId, loans, { detail = false, documents = fa
       for (const key of ['notes','comments','reminders','accountSuffix','bankSuffix']) delete loan[key]
     }
   }
+  if (documents) {
+    // Only the next open date goes to the register. Private notes stay in the record.
+    const due = await db.query(`SELECT loan_key,MIN(data->>'date') AS due FROM loan_entry
+      WHERE user_id=$1 AND loan_key=ANY($2::text[]) AND kind='reminders'
+      AND data->>'done' IS DISTINCT FROM 'true' GROUP BY loan_key`, [userId,keys])
+    for (const row of due.rows) map.get(row.loan_key).reminderDue = row.due
+  }
   if (documents && (await db.query("SELECT to_regclass('loan_vault_entry') AS vault")).rows[0].vault) {
     const counts = await db.query(`SELECT loan_key,COUNT(*)::int AS count FROM loan_vault_entry
       WHERE owner_id=$1 AND loan_key=ANY($2::text[]) AND kind='file' AND deleted_at IS NULL GROUP BY loan_key`, [userId, keys])

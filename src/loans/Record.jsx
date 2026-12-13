@@ -20,7 +20,7 @@ const sectionNotes = {
   'Recorded payments':
     'Enter actual principal, interest and any extra principal separately. History does not reduce the entered statement balance a second time. Update that balance and its date in Overview.',
   Disbursements: 'Past draws are already part of the balance. Future draws affect the projection.',
-  Reminders: 'Review these reminders here. Email and phone alerts are off.',
+  Reminders: 'Open reminders appear in the register. Set the notice period under Saved views. No email or phone alerts are sent.',
   'Fees & charges': 'Record each occurrence separately. Flag charges already financed in the balance.',
   'LifeMap connections':
     'Link an existing expense only if it already represents this instalment. Otherwise the register maintains a repayment entry when the terms support one.',
@@ -392,6 +392,10 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
     mark(true)
     setLoan((prev) => {
       const next = { ...prev, [k]: v }
+      if (k === 'balance' && v !== prev.balance && prev.verified) {
+        next.verified = false
+        next.verifiedAt = null
+      }
       if (k === 'type') {
         const group = Object.keys(classifications).find((c) => classifications[c].includes(v))
         if (group) next.category = group
@@ -461,10 +465,10 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
             </div>
             <div className="lr-facts">
               {[
-                [loan.status === 'planned' ? 'Planned amount' : 'Principal', money(loan.balance)],
+                [loan.status === 'planned' ? 'Planned amount' : loan.status==='closed' ? 'Last recorded balance' : 'Principal', money(loan.balance)],
                 ['Annual rate', percent(loan.annualRate)],
                 ['Payment · ' + (loan.frequency || '—'), money(loan.instalment)],
-                ['Est. closure', date(projection.closureDate)],
+                [loan.status==='closed'?'Closed on':'Est. closure', date(loan.closedDate||projection.closureDate)],
               ].map(([k, v]) => (
                 <div key={k}>
                   {k}
@@ -589,6 +593,7 @@ export default function Record({ initial, dismiss, navigate, api, context, refre
                 <h3>Activity</h3>
                 <p className="lr-note">
                   Created {date(loan.createdAt)} · Updated {date(loan.updatedAt)}
+                  {loan.activity?.[0] && ' by '+loan.activity[0].role+' #'+loan.activity[0].actorId}
                   {loan.closedDate ? ' · Closed ' + date(loan.closedDate) : ''}
                 </p>
                 {loan.activity?.length ? (

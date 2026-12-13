@@ -2461,7 +2461,12 @@ router.get('/planned-loans/:userId', async (req, res) => {
        ORDER BY start_year NULLS LAST, created_at DESC`,
       [userId]
     );
-    res.json({ plannedLoans: result.rows.map(({ rai_fields: _fields, ...loan }) => loan) });
+    const plannedLoans = result.rows.map(row => {
+      const loan = { ...row };
+      delete loan.rai_fields;
+      return loan;
+    });
+    res.json({ plannedLoans });
   } catch (error) {
     console.error('Planned loans fetch error:', error);
     res.status(500).json({ error: 'Internal server error' });

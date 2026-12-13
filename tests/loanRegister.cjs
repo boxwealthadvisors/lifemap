@@ -43,8 +43,8 @@ async function run() {
       return route.abort()
     })
     const button = (name) => page.getByRole('button', { name, exact: true })
-    const label = (name) => page.getByLabel(name, { exact: true })
-    const txt = (s) => page.getByText(s, { exact: true }).first()
+    const label = (name) => page.getByLabel(name, { exact: true }).filter({ visible:true })
+    const txt = (s) => page.getByText(s, { exact: true }).filter({ visible:true }).first()
     const size = (width) => page.setViewportSize({ width, height: width < 720 ? 844 : 900 })
     const shot = async (name) => {
       if (!process.env.REVIEW_DIR) return
@@ -122,7 +122,7 @@ async function run() {
     await page.locator('.lr-options').getByLabel('Group by').selectOption('lender')
     assert.match(await grid.locator('.lr-group').innerText(), /Summit/)
     await button('Columns').click()
-    await page.getByLabel('Borrower', { exact: true }).uncheck()
+    await page.getByRole('checkbox',{ name:'Borrower', exact:true }).uncheck()
     await button('Saved views').click()
     await label('View name').fill('Car only')
     await button('Save as default').click()
