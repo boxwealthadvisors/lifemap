@@ -8,13 +8,15 @@ import { useAdminUser } from '../contexts/AdminUserContext'
 import { loadMockupState, mockupSrc, saveMockupState } from '../lib/mockupSync'
 import ApiService from '../services/api'
 
-const SignedInLoans = React.lazy(() => import('../loans/SignedInLoans'))
+const SignedInLoans = import.meta.env.VITE_LOANS_V2 === 'true'
+  ? React.lazy(() => import('../loans/SignedInLoans'))
+  : null
 
 export default function MockupHost(props) {
   const { isAuthenticated, user, admin, loading } = useAuth()
   const client = useAdminUser()
   const staff = !!(client?.userId && admin)
-  if (props.page === 'loans' && import.meta.env.VITE_LOANS_V2 === 'true') {
+  if (props.page === 'loans' && SignedInLoans) {
     if (loading) return <p role="status">Opening loans…</p>
     if (staff || (!client?.userId && isAuthenticated && user?.id)) {
       return <React.Suspense fallback={<p role="status">Opening loans…</p>}>
