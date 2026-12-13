@@ -1,18 +1,18 @@
 # LifeMap · Signed-in Loans
 
-**Development review · 13 December 2026 · Code through `05f0b14`**
+**LM-003 · Signed-in release · 13 December 2026 · Code through `d7ed068`**
 
 [Local preview](http://127.0.0.1:4318/) · [Field dictionary](fields.csv) · [Calculation and rule specifications](finance.md) · [API, migration and recovery](backend.md)
 
 ## Decision
 
-Ready for product review with synthetic data. Production remains on its existing release. No code was published. No production schema or document store was accessed. The module invokes no payment, communication or AI service. The preview uses a private, temporary local database. **Use invented data and sample scans only.** A server restart clears that preview's records and encryption key.
+The signed-in release covers Register, Analytics and Improvement. Document storage and attachment controls are disabled outside the synthetic preview. The module invokes no payment, communication or AI service. The preview uses a private, temporary local database. **Use invented data and sample scans only.** A server restart clears that preview’s records and encryption key.
 
 To review the changes, select **Flat, Sector 62**, open **Repayments** and inspect the projected schedule. In **Analytics**, switch from Current to Combined and examine the future education borrowing. In **Improvement → Scenario Lab**, try a one-time ₹1,00,000 prepayment on the flat, keeping the existing instalment. The comparison should leave the register unchanged. Try a higher fee or a smaller reserve to see which assumptions change the result.
 
 ## Branch and rollback register
 
-The React client and Express API share [boxwealthadvisors/lifemap](https://github.com/boxwealthadvisors/lifemap). The working branch is local to the linked Git worktree. It starts from the GitHub and local `main` baseline `aec65451469de48679cd6bcfcdcf2c1ad2abc03c`. GitHub still reported only `main` at the last check. There was no earlier authenticated redesign branch to import. The first, superseded brief did not produce a development branch.
+The React client and Express API share [boxwealthadvisors/lifemap](https://github.com/boxwealthadvisors/lifemap). The feature branch started from the GitHub and local `main` baseline `aec65451469de48679cd6bcfcdcf2c1ad2abc03c` in a separate worktree. There was no earlier authenticated redesign branch to import.
 
 | Reference | Branch | Revision | Scope and recovery |
 | --- | --- | --- | --- |
@@ -20,9 +20,9 @@ The React client and Express API share [boxwealthadvisors/lifemap](https://githu
 | LM-001 | main and local feature/home-loan-breakdown | 26ebf95 | Guest total and optional details. Already an ancestor of main |
 | LM-002 | main | aec6545 | Guest number formatting and wording. Stable source baseline |
 | Separate draft | feature/signed-in-asset-register | 2338ed7 | Separate checkout. Untracked documents and the asset work were left untouched |
-| Loans review | feature/loans-register-analytics-improvement | 05f0b14 | Authenticated module only. No release number assigned. Leave main unchanged to discard this review |
+| LM-003 | feature/loans-register-analytics-improvement | d7ed068 | Signed-in module. Keep the compatible API and use the flags below to suspend it. |
 
-Both flags are opt-in. The prior branch log in the asset checkout was left in place. See the final branch head in the review package. Git revisions identify source states. Reversing a database change requires separate recovery steps.
+Both flags are opt-in. See the operational release log for deployment IDs and exact revisions. Database recovery has separate steps.
 
 ## What changed
 
@@ -66,18 +66,18 @@ The signed-in calculator receives allocated principal and monthly-equivalent pay
 - Authenticated client and assigned-advisor middleware protects the workspace. Scope is rechecked in transactions, linked owner IDs are checked server-side, and user-specific settings include the actor. Saved views, exported rows, comparisons and attachments use the same scoped records. Stored content and private document metadata are excluded from aggregate queries. The old schema diagnostic no longer exposes customer sample rows. Existing session and registration flows are unchanged.
 - The [vault migration](../../backend/vault/migration.sql) separates metadata, file content and events. Authenticated requests recheck both client and loan ownership. Each scan is decoded, stripped of source metadata, re-encoded and encrypted with AES-256-GCM using a random nonce and owner, loan, file and type binding. No public bucket, direct public URL or browser document store is used. File names travel in request headers. The configurable proxy must redact file headers and the encrypted database volume must protect metadata. Suppress body logging.
 - JPEG and PNG are limited to 5 MB and 20 megapixels. Multiple uploads report progress by file. Nested folders, movement, categorisation, date, financial year, search, sorting, verification, preview, download, recoverable removal and a basic checklist are available. The [OWASP upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) informed the restricted formats, content checks and limits. Format validation does not establish malware clearance. PDF, Word and Excel are disabled. Full binary version history, cross-module sharing, external scanner integration, key rotation and automatic permanent purge are outstanding. File revision counters reflect metadata changes. Re-encoded scans are not byte-identical originals.
-- The synthetic preview injects a temporary key and loopback-only mode. Outside it, the router requires a separate 32-byte key encoded as 64 hex characters in `LOAN_VAULT_KEY` and a secure Express request. Configure and test the real TLS termination and trusted proxy boundary in staging. Never trust an arbitrary forwarded header. Leave attachments disabled pending security review.
+- The synthetic preview injects a temporary key and loopback-only mode. The release hides document features and explicitly disables storage on the server. A future activation requires separate approval, protected key management, tested TLS termination and a retention review.
 
 ## Verification and limits
 
 | Area | Evidence | Remaining work |
 | --- | --- | --- |
-| Backend and calculations | 33 Node tests passed, including 17 engine cases, 4 legacy comparisons and 12 database, access and vault tests | Reconcile representative lender statements, test concurrent connections and deployment-specific schema |
+| Backend and calculations | 39 Node tests passed, including legacy write protection, account isolation, transaction rollback, financial reconciliation and repeat startup | Reconcile representative lender statements, test concurrent connections and deployment-specific schema |
 | Register and documents | Real browser against local Express and PGlite. Create, edit, conditional retention, grouping, views across reload, CSV, close, archive, recover, upload multiple files, preview, download and restore passed | Physical device camera, OS file selectors and other browsers remain unverified |
 | Responsive layout | 360, 390, 768, 1024, 1280, 1440 and 1920 pixel width checks across all three areas, the record and six sections | Real touch devices, assistive technologies and accessibility audit |
 | Signed-in integration | Synthetic JWT/session and advisor middleware tests. Built app navigation with intercepted synthetic responses, guest loan formatting, FP save and cross-page smoke checks passed | Combined real OTP, device and advisor session testing requires private staging |
 | Analytics and improvement | Projection consistency, missing data, fees, action persistence, stale scenarios and unchanged base loans tested. Synthetic UI comparisons and action edits were also exercised | Complex refinancing offers, lender-specific schedules, full income transitions and liquidity forecasts require more validation |
-| Build and lint | Vite preview and both application builds passed. With the flag disabled, the build excludes the new Loans chunks. Focused lint passed. No dedicated project type-check command | Existing large main bundle warning. Repository-wide lint reports 226 errors and 50 warnings. Changed legacy files introduce no new lint findings |
+| Build and lint | Vite preview and both application builds passed. With the flag disabled, the build excludes the new Loans chunks. Focused lint passed. No dedicated project type-check command | Existing large main bundle warning. The original repository-wide lint run reported 226 errors and 50 warnings. Changed legacy files introduce no new lint findings |
 
 The initial portfolio fetch includes financial events required by the local engine. Notes, reminders, history, account suffixes and files are loaded on demand. Charts, records and the Improvement view are lazy-loaded. Queries use indexed owner and link keys. This approach suits household portfolios. Very large registers, simultaneous editors, pagination and peak file loads need staging capacity tests.
 
@@ -107,12 +107,12 @@ npm.cmd run build
 node tests/loanShell.cjs
 ```
 
-1. **Current review.** To discard the experiment, stop the synthetic preview and continue using the untouched main branch. No production rollback is needed. Preserve this branch for comparison. A Git bundle of the feature history can be verified against the baseline checkout.
-2. **Private staging.** Obtain an independent database, isolated storage and separate test identities. Prepare encrypted backups, test restoration, verify schema and database privileges, and run both reviewed SQL migrations manually in order. Neither migration runs on API startup. Test with separate client, advisor, unassigned and revoked sessions.
+1. **Release.** Use the [LM-003 deployment procedure](backend.md#lm-003-deployment) after confirming a complete database export. Keep the vault schema absent.
+2. **Private staging.** For further testing, use an isolated database and separate identities. Verify restoration, concurrent client and advisor activity, and revocation there.
 3. **Disable.** Set `VITE_LOANS_V2=false` and rebuild the client. Set `LOANS_V2=false` and restart the API. Leave the compatibility reads and additive database structures in place. Keep vault access disabled without a separately managed key and secure connection. Older editors cannot safely update managed records.
 4. **Future source rollback.** Use a reviewed revert on a new branch based on the then-current stable revision. Preserve unrelated changes. The original source reference is `aec6545`. After real writes, a plain code rollback could reactivate historical liabilities and duplicate expenses. Pause affected writes and use the [recovery procedure](backend.md) before switching versions.
 5. **Data recovery.** Capture changes since the previous backup, restore into an isolated environment, retain file keys independently, and reconcile IDs, converted plans, closed and archived rows, balances, expenses, documents and audit records. Restoring the database alone cannot recover files without the key. New history would be lost by dropping tables. No destructive down migration is provided.
-6. **Approval.** Before any merge, production data migration, storage change, paid infrastructure, external processing or live deployment, obtain explicit approval. The current branch does none of these.
+6. **Scope.** The release covers the signed-in feature and the additive Loans migration. Any future document storage change, paid infrastructure or external processing needs separate approval.
 
 ## Implementation commits
 
@@ -138,9 +138,18 @@ node tests/loanShell.cjs
 | `72eb9b3` | Respect rollover settlement costs and withhold uncertain ownership metrics |
 | `5b3426c` | Add personal reminder windows and keep edited balances unverified until reconfirmed |
 | `05f0b14` | Skip loading the new Loans bundle when the signed-in feature is disabled |
+| `6948cd4` | Document the review scope and calculation limits |
+| `9c5311a` | Protect existing loan and repayment writes on older schemas |
+| `39d52c5` | Pin migration to the release commit, guard startup and reconcile totals |
+| `d7ed068` | Keep document storage and its controls disabled in production |
 
 ## Changed files
 
+- `backend/lib/security.js`
+- `backend/loans/legacy-writes.test.js`
+- `backend/loans/release.js`
+- `backend/loans/release.test.js`
+- `backend/start-render.js`
 - `backend/loans/access.js`
 - `backend/loans/context.js`
 - `backend/loans/fixture.sql`
