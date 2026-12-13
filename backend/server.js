@@ -1,4 +1,5 @@
 import fs from 'fs';
+import process from 'node:process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -148,47 +149,20 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Database initialization endpoint
-app.post('/init-db', async (req, res) => {
-  try {
-    console.log('🔧 Initializing database schema...');
-    
-    // Read and execute the complete schema
-    const schemaPath = path.join(__dirname, 'scripts', 'complete-schema.sql');
-    const schemaSQL = fs.readFileSync(schemaPath, 'utf8');
-    
-    await pool.query(schemaSQL);
-    console.log('✅ Database schema initialized successfully');
-
-    // Verify tables were created
-    const tablesResult = await pool.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' 
-      ORDER BY table_name
-    `);
-    
-    const tables = tablesResult.rows.map(row => row.table_name);
-    console.log('📊 Created tables:', tables);
-
-    res.json({
-      status: 'success',
-      message: 'Database schema initialized successfully',
-      tables: tables
-    });
-  } catch (error) {
-    console.error('❌ Error initializing database:', error);
-    res.status(500).json({
-      status: 'error',
-      message: 'Failed to initialize database',
-      error: error.message
-    });
-  }
-});
-
 // API routes
 if (process.env.LOANS_V2 === 'true') {
-  // The migration is deliberately manual. Never run DDL when activating a feature flag.
+  // A feature flag alone never authorizes schema changes.
+  const { prepareLoanSchema } = await import('./loans/release.js');
+  const client = await pool.connect();
+  try {
+    const state = await prepareLoanSchema(client, process.env);
+    console.log('[loans] schema', state);
+  } catch (error) {
+    console.error('[loans] schema unavailable', error.code || error.name);
+    throw new Error('Loan schema preflight failed');
+  } finally {
+    client.release();
+  }
   const { createLoanRouter } = await import('./loans/router.js');
   const loans = createLoanRouter({ pool });
   app.use('/api/loan-workspace', authenticateToken, loans);
