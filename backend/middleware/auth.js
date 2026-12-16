@@ -1,17 +1,21 @@
-import jwt from 'jsonwebtoken';
+import { bearerToken, signSession, verifySession } from '../lib/authTokens.js';
 import pool from '../config/database.js';
-import { isSessionValid, touchSession } from '../lib/security.js';
+import { isSessionValid } from '../lib/security.js';
 
 export const authenticateToken = async (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
+  const token = bearerToken(req);
 
   if (!token) {
     return res.status(401).json({ error: 'Access token required' });
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    decoded = verifySession(token);
+  } catch {
+    return res.status(403).json({ error: 'Invalid or expired access token' });
+  }
+  try {
 
     // Only fully authenticated client tokens are accepted (never pending-OTP or staff tokens)
     if (decoded.pending || decoded.role !== 'client' || !decoded.userId || !decoded.jti) {
@@ -20,7 +24,7 @@ export const authenticateToken = async (req, res, next) => {
 
     const sessionOk = await isSessionValid(decoded.jti, 'client', decoded.userId);
     if (!sessionOk) {
-      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      return res.status(401).json({ error: 'Access token expired. Please sign in again.' });
     }
 
     // Verify user still exists and has not been deleted
@@ -33,19 +37,15 @@ export const authenticateToken = async (req, res, next) => {
       return res.status(401).json({ error: 'User not found' });
     }
 
-    await touchSession(decoded.jti);
-
     req.user = result.rows[0];
     req.auth = { jti: decoded.jti, role: 'client' };
     next();
-  } catch (error) {
-    console.error('Token verification failed:', error.message);
-    return res.status(403).json({ error: 'Invalid or expired token' });
+  } catch {
+    console.error('Client session lookup failed');
+    return res.status(503).json({ error: 'Session service unavailable. Please try again.' });
   }
 };
 
 export const generateToken = (userId, jti) => {
-  return jwt.sign({ userId, role: 'client', jti }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d'
-  });
+  return signSession({ userId, role: 'client', jti });
 };

@@ -6,6 +6,7 @@ import AuthModal from './AuthModal'
 import { useAuth } from '../contexts/AuthContext'
 import { useAdminUser } from '../contexts/AdminUserContext'
 import { loadMockupState, mockupSrc, saveMockupState } from '../lib/mockupSync'
+import { planMessage } from '../lib/frameMessages'
 import ApiService from '../services/api'
 
 const SignedInLoans = import.meta.env.VITE_LOANS_V2 === 'true'
@@ -285,9 +286,8 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
 
   useEffect(() => {
     const onMessage = (event) => {
-      const data = event.data
-      if (!data || data.source !== 'lifemap-mockup') return
-      if (data.page && data.page !== page) return
+      const data = planMessage(event, iframeRef.current, page)
+      if (!data || loggingOutRef.current) return
 
       if (data.type === 'ready') {
         appliedRef.current = false
@@ -372,7 +372,7 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
               subcategory: result?.subcategory || '',
             })
           })
-          .catch((error) => console.warn('Expense classify skipped', error))
+          .catch(() => { console.warn('Expense classification unavailable') })
       }
     }
     window.addEventListener('message', onMessage)
@@ -388,6 +388,7 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
         key={src}
         ref={iframeRef}
         className="lm-mockup-frame"
+        data-page={page}
         title="LifeMap"
         src={src}
         style={{ visibility: planReady ? 'visible' : 'hidden' }}

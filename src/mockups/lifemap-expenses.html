@@ -633,7 +633,7 @@ function requestExpenseClassify(row){
   if(desc.length < 3) return;
   if(row.cat && row.cat !== "Other") return;
   try {
-    parent.postMessage({ source:"lifemap-mockup", type:"classify", page:"expenses", payload:{ id: row.id, description: desc } }, "*");
+    parent.postMessage({ source:"lifemap-mockup", type:"classify", page:"expenses", payload:{ id: row.id, description: desc } }, location.origin);
   } catch (e) {}
 }
 function applyExpenseClassify(st){

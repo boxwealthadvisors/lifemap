@@ -1,6 +1,6 @@
 async function sendViaResend({ from, to, subject, text, html }) {
   const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: {
       Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
       'Content-Type': 'application/json',
@@ -8,8 +8,7 @@ async function sendViaResend({ from, to, subject, text, html }) {
     body: JSON.stringify({ from, to, subject, text, html }),
   })
   if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(body || 'Resend rejected the message')
+    throw new Error('Email delivery failed')
   }
 }
 
@@ -21,6 +20,13 @@ async function sendViaSmtp({ from, to, subject, text, html }) {
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT || 587),
     secure: String(process.env.SMTP_SECURE || '') === 'true',
+    requireTLS: true,
+    tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
+    disableFileAccess: true,
+    disableUrlAccess: true,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: process.env.SMTP_USER
       ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
       : undefined,
@@ -38,9 +44,9 @@ export async function sendMail({ to, subject, text, html }) {
     await sendViaSmtp({ from, to, subject, text, html })
     return
   }
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' || process.env.RENDER === 'true') {
     throw new Error('Email delivery is not configured')
   }
-  console.log('[mailer] no SMTP/Resend configured; message logged only')
-  console.log('[mailer]', { to, subject, text })
+  // A local development console may be shared or collected. Never print codes or reset links.
+  throw new Error('Configure a local SMTP test inbox for development')
 }

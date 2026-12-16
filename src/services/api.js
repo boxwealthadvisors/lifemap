@@ -1,3 +1,4 @@
+import { warnExpiredSave } from '../lib/sessionNotice.js';
 // API service for Life Sheet backend integration
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:10000/api';
 
@@ -90,6 +91,7 @@ class ApiService {
           if (!isAuthEndpoint && (response.status === 401 || response.status === 403)) {
             // Only clear tokens if the error message indicates authentication failure
             // Don't clear if it's a "User not found" or similar error
+            if (token) warnExpiredSave(method, response.status, errorText);
             const errorLower = errorText.toLowerCase();
             if (errorLower.includes('access token') || errorLower.includes('unauthorized') || errorLower.includes('invalid token') || errorLower.includes('token required')) {
               console.log('[API] Clearing tokens due to auth error:', errorText);

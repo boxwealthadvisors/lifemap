@@ -1,6 +1,6 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { bearerToken, signPending, readPending, verifySession } from '../lib/authTokens.js';
 import rateLimit from 'express-rate-limit';
 import { body, validationResult } from 'express-validator';
 import pool from '../config/database.js';
@@ -22,9 +22,11 @@ import {
   DATA_HOSTING_REGION,
   RESET_TTL_MS,
   alertSuperAdmins,
-  clearFailures,
+  ROLE_TABLE,
+  accountPurpose,
+  withAuthTransaction,
   consumeOtp,
-  consumeResetToken,
+  resetPasswordWithToken,
   createResetOrInviteToken,
   createSession,
   isLocked,
@@ -46,19 +48,12 @@ import {
 
 const router = express.Router();
 
-const OTP_PURPOSES = ['signup', 'login', 'sensitive'];
+const OTP_PURPOSES = ['signup', 'sensitive'];
 const PRIVACY_REQUEST_TYPES = ['data_summary', 'correction', 'withdraw_consent', 'complaint', 'nomination'];
 const PRIVACY_RESPONSE_DAYS = 90;
-const PENDING_TOKEN_TTL = '5m';
 
 // Never match a real account; used to keep login timing similar for unknown identifiers
 const DUMMY_HASH = bcrypt.hashSync('lifemap-dummy-password-not-real', 12);
-
-const ROLE_TABLE = {
-  client: 'public."user"',
-  admin: 'admin',
-  super_admin: 'super_admin',
-};
 
 const makeLimiter = (max, message) => rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -83,7 +78,8 @@ const privacyLimiter = makeLimiter(10, 'Too many privacy requests. Try again lat
 function validationFailed(req, res) {
   const errors = validationResult(req);
   if (errors.isEmpty()) return false;
-  res.status(400).json({ error: errors.array()[0]?.msg || 'Validation failed', details: errors.array() });
+  const details = errors.array().map(({ path, msg }) => ({ path, msg }));
+  res.status(400).json({ error: details[0]?.msg || 'Validation failed', details });
   return true;
 }
 
@@ -107,11 +103,6 @@ function clientMeta(req) {
   };
 }
 
-function bearerToken(req) {
-  const authHeader = req.headers['authorization'];
-  return authHeader && authHeader.split(' ')[1];
-}
-
 function publicUser(role, row) {
   if (role === 'client') return { id: row.id, email: row.email, name: row.name };
   if (role === 'admin') {
@@ -132,7 +123,7 @@ function actorLabel(role, row) {
 
 async function findClientByEmail(email) {
   const result = await pool.query(
-    `SELECT id, email, name, password_hash, admin_id, failed_attempts, locked_until
+    `SELECT id, email, name, password_hash, admin_id, failed_attempts, locked_until, session_version
      FROM "user" WHERE LOWER(email) = $1 AND deleted_at IS NULL LIMIT 1`,
     [normalizeEmail(email)]
   );
@@ -143,7 +134,7 @@ async function findStaff(role, identifier) {
   const isAdmin = role === 'admin';
   const result = await pool.query(
     `SELECT id, username, ${isAdmin ? 'name,' : ''} email, password_hash,
-            ${isAdmin ? 'is_active,' : ''} failed_attempts, locked_until
+            ${isAdmin ? 'is_active,' : ''} failed_attempts, locked_until, session_version
      FROM ${ROLE_TABLE[role]}
      WHERE (username = $1 OR LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1))
        ${isAdmin ? 'AND deleted_at IS NULL' : ''}
@@ -157,7 +148,7 @@ async function findStaff(role, identifier) {
 async function loadAccount(role, id) {
   if (role === 'client') {
     const r = await pool.query(
-      `SELECT id, email, name, admin_id, failed_attempts, locked_until
+      `SELECT id, email, name, admin_id, failed_attempts, locked_until, session_version
        FROM "user" WHERE id = $1 AND deleted_at IS NULL`,
       [id]
     );
@@ -165,7 +156,7 @@ async function loadAccount(role, id) {
   }
   if (role === 'admin') {
     const r = await pool.query(
-      `SELECT id, username, name, email, is_active, failed_attempts, locked_until, totp_secret
+      `SELECT id, username, name, email, is_active, failed_attempts, locked_until, session_version, totp_secret
        FROM admin WHERE id = $1 AND deleted_at IS NULL`,
       [id]
     );
@@ -173,7 +164,7 @@ async function loadAccount(role, id) {
   }
   if (role === 'super_admin') {
     const r = await pool.query(
-      `SELECT id, username, email, failed_attempts, locked_until, totp_secret FROM super_admin WHERE id = $1`,
+      `SELECT id, username, email, failed_attempts, locked_until, session_version, totp_secret FROM super_admin WHERE id = $1`,
       [id]
     );
     return r.rows[0] || null;
@@ -186,44 +177,38 @@ async function resolveBearerSubject(req) {
   const token = bearerToken(req);
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifySession(token);
     if (decoded.pending || !decoded.jti) return null;
     const role = decoded.role;
     const id = role === 'client' ? decoded.userId : decoded.adminId;
-    if (!ROLE_TABLE[role] || !id) return null;
+    if (!Object.hasOwn(ROLE_TABLE, role) || !id) return null;
     if (!(await isSessionValid(decoded.jti, role, id))) return null;
     const account = await loadAccount(role, id);
-    if (!account) return null;
+    if (!account || (role === 'admin' && !account.is_active)) return null;
     return { role, id, email: account.email, account };
   } catch {
     return null;
   }
 }
 
-async function issueAndSendOtp(email, purpose) {
-  const issued = await issueOtp(email, purpose);
-  if (issued.error) return { throttled: issued.status === 429, error: issued.error, status: issued.status };
+async function issueAndSendOtp(email, purpose, role, account) {
+  const scope = account ? accountPurpose(purpose, role, account) : purpose;
+  const issued = await issueOtp(email, scope);
+  if (issued.error) return issued;
   try {
     await sendOtpMail(issued.email, issued.code, purpose);
   } catch (mailError) {
-    console.error('OTP email failed:', mailError.message);
+    console.error('OTP email failed:');
     return { error: 'Could not send the verification email. Try again later.', status: 503 };
   }
-  return { code: issued.code };
-}
-
-function devCodePayload(payload, code) {
-  if (process.env.NODE_ENV !== 'production' && code) {
-    payload.devCode = code;
-  }
-  return payload;
+  return {};
 }
 
 // ---------- OTP ----------
 
 router.post('/otp', otpLimiter, [
-  body('email').isEmail().withMessage('Enter a valid email address'),
-  body('purpose').optional({ values: 'falsy' }).isIn(OTP_PURPOSES).withMessage('Invalid code purpose'),
+  body('email').isString().bail().isEmail().withMessage('Enter a valid email address'),
+  body('purpose').optional({ values: 'falsy' }).isString().bail().isIn(OTP_PURPOSES).withMessage('Invalid code purpose'),
 ], async (req, res) => {
   try {
     if (validationFailed(req, res)) return;
@@ -231,31 +216,11 @@ router.post('/otp', otpLimiter, [
     const purpose = req.body.purpose || 'signup';
     let email = normalizeEmail(req.body.email);
 
-    if (purpose === 'signup') {
-      const existing = await pool.query(
-        'SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1',
-        [email]
-      );
-      if (existing.rows[0]) {
-        return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
-      }
-    } else if (purpose === 'login') {
-      // Do not reveal whether an account exists: respond identically either way.
-      const client = await findClientByEmail(email);
-      const staff = client ? null : (await findStaff('admin', email)) || (await findStaff('super_admin', email));
-      const account = client || staff;
-      const generic = { message: 'If an account exists for this email, we sent a 6-digit code.' };
-      if (!account || (staff && staff.is_active === false)) {
-        return res.json(generic);
-      }
-      const sent = await issueAndSendOtp(email, 'login');
-      if (sent.error && !sent.throttled) {
-        return res.status(sent.status || 503).json({ error: sent.error });
-      }
-      return res.json(devCodePayload(generic, sent.code));
-    } else {
-      // sensitive: only for the signed-in account, and only to its own email address
-      const subject = await resolveBearerSubject(req);
+    // Login codes must follow the password step. A signup code proves mailbox
+    // ownership before registration reports whether the address is already in use.
+    let subject;
+    if (purpose === 'sensitive') {
+      subject = await resolveBearerSubject(req);
       if (!subject) {
         return res.status(401).json({ error: 'Sign in to request a security code' });
       }
@@ -268,14 +233,14 @@ router.post('/otp', otpLimiter, [
       email = normalizeEmail(subject.email);
     }
 
-    const sent = await issueAndSendOtp(email, purpose);
+    const sent = await issueAndSendOtp(email, purpose, subject?.role, subject?.account);
     if (sent.error) {
       return res.status(sent.status || 503).json({ error: sent.error });
     }
 
-    return res.json(devCodePayload({ message: 'We sent a 6-digit code to your email.' }, sent.code));
+    return res.json({ message: 'We sent a 6-digit code to your email.' });
   } catch (error) {
-    console.error('OTP request error:', error);
+    console.error('OTP request error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -283,7 +248,7 @@ router.post('/otp', otpLimiter, [
 // ---------- Register ----------
 
 router.post('/register', registerLimiter, [
-  body('email').isEmail().withMessage('Enter a valid email address'),
+  body('email').isString().bail().isEmail().withMessage('Enter a valid email address'),
   body('name').trim().isLength({ min: 2 }).withMessage('Enter your name'),
   strongPassword('password'),
   body('otp').optional(),
@@ -292,7 +257,6 @@ router.post('/register', registerLimiter, [
     .custom((value) => value === true || value === 'true')
     .withMessage('You must accept the Privacy Notice to create an account'),
 ], async (req, res) => {
-  const client = await pool.connect();
   try {
     if (validationFailed(req, res)) return;
 
@@ -301,39 +265,41 @@ router.post('/register', registerLimiter, [
     const password = String(req.body.password || '');
     const code = String(req.body.otp || req.body.code || '').replace(/\s+/g, '');
 
-    const existing = await client.query(
-      'SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1',
-      [email]
-    );
-    if (existing.rows[0]) {
-      return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
-    }
-
     const otp = await consumeOtp(email, 'signup', code);
     if (otp.error) {
       return res.status(otp.status || 400).json({ error: otp.error });
     }
 
-    const passwordHash = await bcrypt.hash(password, 12);
-    await client.query('BEGIN');
-    const userResult = await client.query(
-      `INSERT INTO "user"
-         (email, password_hash, name, admin_id, consent_version, consent_at, last_login_at, created_at)
-       VALUES ($1, $2, $3, NULL, $4, NOW(), NOW(), NOW())
-       RETURNING id, email, name, created_at`,
-      [email, passwordHash, name, PRIVACY_NOTICE_VERSION]
+    const existing = await pool.query(
+      'SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1', [email]
     );
-    const user = userResult.rows[0];
-    await client.query(
-      `INSERT INTO financial_profile
-         (user_id, age, lifespan_years, income_growth_rate, asset_growth_rate, inflation_rate, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-      [user.id, 32, 85, 0.08, 0.11, 0.06]
-    );
-    await client.query('COMMIT');
+    if (existing.rows[0]) {
+      return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
+    }
 
+    const passwordHash = await bcrypt.hash(password, 12);
     const jti = newJti();
-    await createSession({ role: 'client', subjectId: user.id, jti, ...clientMeta(req) });
+    const user = await withAuthTransaction(async client => {
+      const userResult = await client.query(
+        `INSERT INTO "user"
+           (email, password_hash, name, admin_id, consent_version, consent_at, last_login_at, created_at)
+         VALUES ($1, $2, $3, NULL, $4, NOW(), NOW(), NOW())
+         RETURNING id, email, name, session_version`,
+        [email, passwordHash, name, PRIVACY_NOTICE_VERSION]
+      );
+      const row = userResult.rows[0];
+      await client.query(
+        `INSERT INTO financial_profile
+           (user_id, age, lifespan_years, income_growth_rate, asset_growth_rate, inflation_rate, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+        [row.id, 32, 85, 0.08, 0.11, 0.06]
+      );
+      const opened = await createSession({
+        role: 'client', subjectId: row.id, jti, version: row.session_version ?? 1, ...clientMeta(req),
+      }, client);
+      if (!opened) throw new Error('Account creation failed');
+      return row;
+    });
 
     await logActivity({
       actorRole: 'client',
@@ -352,25 +318,18 @@ router.post('/register', registerLimiter, [
       user: { id: user.id, email: user.email, name: user.name },
     });
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
-    console.error('Register error:', error);
+    console.error('Register error:');
     if (error.code === '23505') {
       return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
     }
     res.status(500).json({ error: 'Internal server error' });
-  } finally {
-    client.release();
   }
 });
 
 // ---------- Login (password step -> OTP step) ----------
 
-function signPending(role, id) {
-  return jwt.sign({ pending: true, role, id }, process.env.JWT_SECRET, { expiresIn: PENDING_TOKEN_TTL });
-}
-
 router.post('/login', loginLimiter, [
-  body('password').notEmpty().withMessage('Enter your password'),
+  body('password').isString().notEmpty().withMessage('Enter your password'),
 ], async (req, res) => {
   try {
     if (validationFailed(req, res)) return;
@@ -468,33 +427,23 @@ router.post('/login', loginLimiter, [
       });
     }
 
-    const sent = await issueAndSendOtp(account.email, 'login');
-    if (sent.error && !sent.throttled) {
+    const sent = await issueAndSendOtp(account.email, 'login', role, account);
+    if (sent.error && !sent.active) {
       return res.status(sent.status || 503).json({ error: sent.error });
     }
 
-    return res.json(devCodePayload({
+    return res.json({
       message: 'Enter the 6-digit code we emailed you to finish signing in.',
       requiresOtp: true,
       role,
       challengeEmail: maskEmail(account.email),
-      pendingToken: signPending(role, account.id),
-    }, sent.code));
+      pendingToken: signPending(role, account),
+    });
   } catch (error) {
-    console.error('Login error:', error);
+    console.error('Login error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
-
-function readPending(pendingToken) {
-  try {
-    const decoded = jwt.verify(String(pendingToken || ''), process.env.JWT_SECRET);
-    if (!decoded.pending || !ROLE_TABLE[decoded.role] || !decoded.id) return null;
-    return decoded;
-  } catch {
-    return null;
-  }
-}
 
 router.post('/login/resend', resendLimiter, [
   body('pendingToken').notEmpty(),
@@ -506,16 +455,17 @@ router.post('/login/resend', resendLimiter, [
       return res.status(401).json({ error: 'Your sign-in session expired. Enter your password again.' });
     }
     const account = await loadAccount(pending.role, pending.id);
-    if (!account || !account.email || (pending.role === 'admin' && !account.is_active)) {
+    if (!account || !account.email || (pending.role === 'admin' && !account.is_active)
+        || isLocked(account) || pending.sv !== (account.session_version ?? 1)) {
       return res.status(401).json({ error: 'Your sign-in session expired. Enter your password again.' });
     }
-    const sent = await issueAndSendOtp(account.email, 'login');
+    const sent = await issueAndSendOtp(account.email, 'login', pending.role, account);
     if (sent.error) {
       return res.status(sent.status || 503).json({ error: sent.error });
     }
-    return res.json(devCodePayload({ message: 'We sent a new 6-digit code to your email.' }, sent.code));
+    return res.json({ message: 'We sent a new 6-digit code to your email.' });
   } catch (error) {
-    console.error('Login resend error:', error);
+    console.error('Login resend error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -536,8 +486,8 @@ router.post('/login/verify', verifyLimiter, [
     }
 
     const account = await loadAccount(pending.role, pending.id);
-    if (!account) {
-      return res.status(401).json({ error: 'Account not found' });
+    if (!account || pending.sv !== (account.session_version ?? 1)) {
+      return res.status(401).json({ error: 'Your sign-in session expired. Enter your password again.' });
     }
     if (pending.role === 'admin' && !account.is_active) {
       return res.status(403).json({ error: 'Admin account is inactive. Please contact super admin to activate your account.' });
@@ -557,42 +507,45 @@ router.post('/login/verify', verifyLimiter, [
       totpUsed = Boolean(secret) && verifyTotp(secret, submitted);
     }
 
-    if (!totpUsed) {
-      const otp = await consumeOtp(account.email, 'login', submitted, {
-        role: pending.role,
-        subjectId: account.id,
-        tableSql: ROLE_TABLE[pending.role],
-        actorLabel: actorLabel(pending.role, account),
-        teamAdminId: teamAdminFor(pending.role, account),
-        ip: req.ip || null,
-      });
-      if (otp.error) {
-        if (otp.locked) {
-          await logActivity({
-            actorRole: pending.role,
-            actorId: account.id,
-            actorLabel: actorLabel(pending.role, account),
-            action: 'account_locked',
-            targetType: pending.role === 'client' ? 'user' : pending.role,
-            targetId: account.id,
-            teamAdminId: teamAdminFor(pending.role, account),
-            meta: { stage: 'otp', failedAttempts: otp.failedAttempts ?? null },
-          });
-          if (pending.role !== 'client') {
-            await alertSuperAdmins(
-              'LifeMap security alert: staff account locked',
-              `The ${pending.role === 'admin' ? 'admin' : 'super admin'} account "${account.username}" was locked after repeated incorrect sign-in codes (IP ${req.ip || 'unknown'}).`
-            );
-          }
+    // Both proof methods consume the same single-use login challenge.
+    const scope = accountPurpose('login', pending.role, account);
+    const otp = await consumeOtp(account.email, scope, submitted, {
+      role: pending.role,
+      subjectId: account.id,
+      tableSql: ROLE_TABLE[pending.role],
+      actorLabel: actorLabel(pending.role, account),
+      teamAdminId: teamAdminFor(pending.role, account),
+      ip: req.ip || null,
+    }, { verifiedTotp: totpUsed });
+    if (otp.error) {
+      if (otp.locked) {
+        await logActivity({
+          actorRole: pending.role,
+          actorId: account.id,
+          actorLabel: actorLabel(pending.role, account),
+          action: 'account_locked',
+          targetType: pending.role === 'client' ? 'user' : pending.role,
+          targetId: account.id,
+          teamAdminId: teamAdminFor(pending.role, account),
+          meta: { stage: 'otp', failedAttempts: otp.failedAttempts ?? null },
+        });
+        if (pending.role !== 'client') {
+          await alertSuperAdmins(
+            'LifeMap security alert: staff account locked',
+            `The ${pending.role === 'admin' ? 'admin' : 'super admin'} account "${account.username}" was locked after repeated incorrect sign-in codes (IP ${req.ip || 'unknown'}).`
+          );
         }
-        return res.status(otp.status || 400).json({ error: otp.error });
       }
+      return res.status(otp.status || 400).json({ error: otp.error });
     }
 
-    await clearFailures(ROLE_TABLE[pending.role], account.id);
-
     const jti = newJti();
-    await createSession({ role: pending.role, subjectId: account.id, jti, ...clientMeta(req) });
+    const opened = await createSession({
+      role: pending.role, subjectId: account.id, jti, version: pending.sv, ...clientMeta(req),
+    });
+    if (!opened) {
+      return res.status(401).json({ error: 'Your sign-in session expired. Enter your password again.' });
+    }
 
     await logActivity({
       actorRole: pending.role,
@@ -616,7 +569,7 @@ router.post('/login/verify', verifyLimiter, [
       token,
     });
   } catch (error) {
-    console.error('Login verify error:', error);
+    console.error('Login verify error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -658,7 +611,9 @@ router.post('/forgot-password', forgotLimiter, [
       email: account.email,
       purpose: 'reset',
       ttlMs: RESET_TTL_MS,
+      throttle: true,
     });
+    if (!token) return;
     const link = resetLink(token, 'reset');
     await notifyEmail(
       account.email,
@@ -675,41 +630,25 @@ router.post('/forgot-password', forgotLimiter, [
       teamAdminId: teamAdminFor(role, account),
     });
   } catch (error) {
-    console.error('Forgot password error:', error);
+    console.error('Forgot password error:');
   }
 });
 
 router.post('/reset-password', resetLimiter, [
-  body('token').isString().notEmpty().withMessage('Reset link is missing'),
+  body('token').isString().matches(/^[a-f0-9]{64}$/).withMessage('Reset link is missing or invalid'),
   strongPassword('password'),
 ], async (req, res) => {
   try {
     // Validate the password first so a weak password does not burn the one-time link.
     if (validationFailed(req, res)) return;
 
-    const consumed = await consumeResetToken(String(req.body.token), ['reset', 'invite']);
-    if (consumed.error) {
-      return res.status(consumed.status || 400).json({ error: consumed.error });
+    const reset = await resetPasswordWithToken(req.body.token, req.body.password);
+    if (!reset) {
+      return res.status(400).json({ error: 'This link is invalid, expired or already used' });
     }
-    const tokenRow = consumed.row;
-    const role = tokenRow.role;
-    const account = await loadAccount(role, tokenRow.subject_id);
-    if (!account) {
-      return res.status(400).json({ error: 'This link is invalid or already used' });
-    }
-
-    const passwordHash = await bcrypt.hash(String(req.body.password), 12);
-    await pool.query(
-      `UPDATE ${ROLE_TABLE[role]}
-       SET password_hash = $1, failed_attempts = 0, locked_until = NULL, updated_at = NOW()
-       WHERE id = $2`,
-      [passwordHash, account.id]
-    );
-    await revokeAllSessions(role, account.id);
-
-    const wasInvite = tokenRow.purpose === 'invite';
+    const { role, account, wasInvite } = reset;
     await notifyEmail(
-      account.email || tokenRow.email,
+      account.email,
       wasInvite ? 'Your LifeMap password was set' : 'Your LifeMap password was changed',
       `The password for your LifeMap account was just ${wasInvite ? 'set' : 'changed'}. All existing sessions were signed out.\n\nIf this was not you, contact ${PRIVACY_CONTACT} immediately.`
     );
@@ -727,7 +666,7 @@ router.post('/reset-password', resetLimiter, [
       message: wasInvite ? 'Password set. You can sign in now.' : 'Password updated. Sign in with your new password.',
     });
   } catch (error) {
-    console.error('Reset password error:', error);
+    console.error('Reset password error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -756,17 +695,23 @@ router.post('/change-password', sensitiveLimiter, authenticateToken, [
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
 
-    const code = await consumeOtp(user.email, 'sensitive', otp);
+    const code = await consumeOtp(user.email, accountPurpose('sensitive', 'client', req.user), otp);
     if (code.error) {
       return res.status(code.status || 400).json({ error: code.error });
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), 12);
-    await pool.query(
-      'UPDATE "user" SET password_hash = $1, updated_at = NOW() WHERE id = $2',
-      [hashedPassword, user.id]
-    );
-    await revokeAllSessions('client', user.id);
+    const changed = await withAuthTransaction(async db => {
+      const result = await db.query(
+        `UPDATE "user" SET password_hash = $1, updated_at = NOW()
+         WHERE id = $2 AND deleted_at IS NULL AND COALESCE(session_version,1) = $3 RETURNING id`,
+        [hashedPassword, user.id, req.user.session_version ?? 1]
+      );
+      if (!result.rows.length) return false;
+      await revokeAllSessions('client', user.id, db);
+      return true;
+    });
+    if (!changed) return res.status(401).json({ error: 'Access token expired. Please sign in again.' });
 
     await notifyEmail(
       user.email,
@@ -785,7 +730,7 @@ router.post('/change-password', sensitiveLimiter, authenticateToken, [
 
     res.json({ message: 'Password changed successfully. Please sign in again.', reauthRequired: true });
   } catch (error) {
-    console.error('Password change error:', error);
+    console.error('Password change error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -795,22 +740,21 @@ router.post('/change-password', sensitiveLimiter, authenticateToken, [
 router.post('/logout', async (req, res) => {
   try {
     const token = bearerToken(req);
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET, { ignoreExpiration: true });
-        if (decoded.jti) {
-          await pool.query(
-            'UPDATE auth_session SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL',
-            [decoded.jti]
-          );
-        }
-      } catch {
-        // invalid token: nothing to revoke
-      }
+    let decoded;
+    try {
+      decoded = verifySession(token, { ignoreExpiration: true });
+    } catch {
+      // Invalid or absent credentials have no session to revoke.
+    }
+    if (decoded) {
+      await pool.query(
+        'UPDATE auth_session SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL',
+        [decoded.jti]
+      );
     }
     res.json({ message: 'Logout successful' });
   } catch (error) {
-    console.error('Logout error:', error);
+    console.error('Logout error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -828,7 +772,7 @@ router.post('/sessions/revoke-all', authenticateToken, async (req, res) => {
     });
     res.json({ message: 'Signed out of all devices', reauthRequired: true });
   } catch (error) {
-    console.error('Revoke sessions error:', error);
+    console.error('Revoke sessions error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -860,14 +804,14 @@ router.get('/profile', authenticateToken, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Profile fetch error:', error);
+    console.error('Profile fetch error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.put('/profile', sensitiveLimiter, authenticateToken, [
   body('name').optional().trim().isLength({ min: 2 }),
-  body('email').optional().isEmail().withMessage('Please provide a valid email address'),
+  body('email').optional().isString().bail().isEmail().withMessage('Please provide a valid email address'),
   body('currentPassword').optional(),
   body('otp').optional(),
 ], async (req, res) => {
@@ -909,7 +853,7 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
       if (taken.rows.length > 0) {
         return res.status(400).json({ error: 'Email already taken' });
       }
-      const code = await consumeOtp(existing.email, 'sensitive', req.body.otp);
+      const code = await consumeOtp(existing.email, accountPurpose('sensitive', 'client', req.user), req.body.otp);
       if (code.error) {
         return res.status(code.status || 400).json({ error: code.error });
       }
@@ -926,14 +870,20 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
       updates.push(`email = $${paramCount++}`);
       values.push(newEmail);
     }
-    values.push(existing.id);
+    values.push(existing.id, req.user.session_version ?? 1);
 
-    const result = await pool.query(
-      `UPDATE "user" SET ${updates.join(', ')}, updated_at = NOW()
-       WHERE id = $${paramCount} RETURNING id, email, name, created_at, updated_at`,
-      values
-    );
-    const user = result.rows[0];
+    const user = await withAuthTransaction(async db => {
+      const result = await db.query(
+        `UPDATE "user" SET ${updates.join(', ')}, updated_at = NOW()
+         WHERE id = $${paramCount} AND deleted_at IS NULL AND COALESCE(session_version,1) = $${paramCount + 1}
+         RETURNING id, email, name, created_at, updated_at`,
+        values
+      );
+      if (!result.rows.length) return null;
+      if (emailChanging) await revokeAllSessions('client', existing.id, db, req.auth.jti);
+      return result.rows[0];
+    });
+    if (!user) return res.status(401).json({ error: 'Access token expired. Please sign in again.' });
 
     if (emailChanging) {
       await notifyEmail(
@@ -964,7 +914,7 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
       },
     });
   } catch (error) {
-    console.error('Profile update error:', error);
+    console.error('Profile update error:');
 
     if (error.code === '23505') {
       return res.status(400).json({ error: 'Email already exists. Please use a different email address.' });
@@ -1047,7 +997,7 @@ router.post('/privacy-requests', privacyLimiter, authenticateToken, [
 
     res.status(201).json({ message: 'Request received', request });
   } catch (error) {
-    console.error('Privacy request error:', error);
+    console.error('Privacy request error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1061,7 +1011,7 @@ router.get('/privacy-requests', authenticateToken, async (req, res) => {
     );
     res.json({ requests: result.rows });
   } catch (error) {
-    console.error('Privacy requests list error:', error);
+    console.error('Privacy requests list error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1082,7 +1032,7 @@ router.get('/activity-log', authenticateToken, async (req, res) => {
     );
     res.json({ entries: result.rows });
   } catch (error) {
-    console.error('Client activity log error:', error);
+    console.error('Client activity log error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1100,7 +1050,7 @@ router.post('/activity/plan-view', authenticateToken, async (req, res) => {
     });
     res.json({ logged });
   } catch (error) {
-    console.error('Plan view log error:', error);
+    console.error('Plan view log error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1130,7 +1080,7 @@ router.get('/totp/status', authenticateAdmin, async (req, res) => {
     const row = await loadStaffSecurity(req);
     res.json({ enabled: Boolean(row?.totp_secret) });
   } catch (error) {
-    console.error('TOTP status error:', error);
+    console.error('TOTP status error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1144,17 +1094,19 @@ router.post('/totp/setup', sensitiveLimiter, authenticateAdmin, async (req, res)
       return res.status(400).json({ error: 'An authenticator app is already enabled. Disable it first to set up a new one.' });
     }
     const secret = generateTotpSecret();
-    await pool.query(
-      `UPDATE ${ROLE_TABLE[req.admin.role]} SET totp_pending_secret = $1, updated_at = NOW() WHERE id = $2`,
-      [encryptTotpSecret(secret), row.id]
+    const saved = await pool.query(
+      `UPDATE ${ROLE_TABLE[req.admin.role]} SET totp_pending_secret = $1, updated_at = NOW()
+       WHERE id = $2 AND totp_secret IS NULL AND COALESCE(session_version,1) = $3 RETURNING id`,
+      [encryptTotpSecret(secret), row.id, req.admin.session_version ?? 1]
     );
+    if (!saved.rows.length) return res.status(409).json({ error: 'Restart authenticator setup' });
     res.json({
       secret,
       otpauthUrl: otpauthUrl({ secret, account: row.email || row.username }),
       message: 'Add this to your authenticator app, then confirm with a 6-digit code.',
     });
   } catch (error) {
-    console.error('TOTP setup error:', error);
+    console.error('TOTP setup error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1174,12 +1126,19 @@ router.post('/totp/enable', sensitiveLimiter, authenticateAdmin, [
     if (!verifyTotp(pending, req.body.code)) {
       return res.status(400).json({ error: 'That code is incorrect. Check your authenticator app and try again.' });
     }
-    await pool.query(
-      `UPDATE ${ROLE_TABLE[req.admin.role]}
-       SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, updated_at = NOW()
-       WHERE id = $1`,
-      [row.id]
-    );
+    const updated = await withAuthTransaction(async db => {
+      const saved = await db.query(
+        `UPDATE ${ROLE_TABLE[req.admin.role]}
+         SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, updated_at = NOW()
+         WHERE id = $1 AND totp_secret IS NULL AND totp_pending_secret = $2
+           AND COALESCE(session_version,1) = $3 RETURNING id`,
+        [row.id, row.totp_pending_secret, req.admin.session_version ?? 1]
+      );
+      if (!saved.rows.length) return false;
+      await revokeAllSessions(req.admin.role, row.id, db, req.auth.jti);
+      return true;
+    });
+    if (!updated) return res.status(409).json({ error: 'Restart authenticator setup' });
     await logActivity({ ...staffActor(req), action: 'totp_enabled' });
     if (row.email) {
       await notifyEmail(
@@ -1190,14 +1149,14 @@ router.post('/totp/enable', sensitiveLimiter, authenticateAdmin, [
     }
     res.json({ message: 'Authenticator app enabled', enabled: true });
   } catch (error) {
-    console.error('TOTP enable error:', error);
+    console.error('TOTP enable error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Disabling needs the password and a fresh proof of possession: a current authenticator code or an emailed code.
 router.post('/totp/disable', sensitiveLimiter, authenticateAdmin, [
-  body('password').notEmpty().withMessage('Enter your password'),
+  body('password').isString().notEmpty().withMessage('Enter your password'),
   body('otp').notEmpty().withMessage('Enter an authenticator code or the code we emailed you'),
 ], async (req, res) => {
   try {
@@ -1215,15 +1174,22 @@ router.post('/totp/disable', sensitiveLimiter, authenticateAdmin, [
     let proven = Boolean(secret) && verifyTotp(secret, req.body.otp);
     if (!proven) {
       if (!row.email) return res.status(400).json({ error: 'That code is incorrect' });
-      const code = await consumeOtp(row.email, 'sensitive', req.body.otp);
+      const code = await consumeOtp(row.email, accountPurpose('sensitive', req.admin.role, req.admin), req.body.otp);
       if (code.error) return res.status(code.status || 400).json({ error: code.error });
       proven = true;
     }
-    await pool.query(
-      `UPDATE ${ROLE_TABLE[req.admin.role]}
-       SET totp_secret = NULL, totp_pending_secret = NULL, updated_at = NOW() WHERE id = $1`,
-      [row.id]
-    );
+    const updated = await withAuthTransaction(async db => {
+      const saved = await db.query(
+        `UPDATE ${ROLE_TABLE[req.admin.role]}
+         SET totp_secret = NULL, totp_pending_secret = NULL, updated_at = NOW()
+         WHERE id = $1 AND totp_secret = $2 AND COALESCE(session_version,1) = $3 RETURNING id`,
+        [row.id, row.totp_secret, req.admin.session_version ?? 1]
+      );
+      if (!saved.rows.length) return false;
+      await revokeAllSessions(req.admin.role, row.id, db, req.auth.jti);
+      return true;
+    });
+    if (!updated) return res.status(409).json({ error: 'Check your account and try again' });
     await logActivity({ ...staffActor(req), action: 'totp_disabled' });
     if (row.email) {
       await notifyEmail(
@@ -1234,7 +1200,7 @@ router.post('/totp/disable', sensitiveLimiter, authenticateAdmin, [
     }
     res.json({ message: 'Authenticator app disabled', enabled: false });
   } catch (error) {
-    console.error('TOTP disable error:', error);
+    console.error('TOTP disable error:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });

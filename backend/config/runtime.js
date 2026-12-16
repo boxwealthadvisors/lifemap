@@ -1,0 +1,68 @@
+import { isIP } from 'node:net'
+
+export const isProduction = env => env.NODE_ENV === 'production' || env.RENDER === 'true'
+
+export function assertDeployment(env) {
+  if (!isProduction(env)) return
+  if (env.NODE_ENV !== 'production') throw new Error('Set NODE_ENV to production on Render')
+  for (const name of ['JWT_SECRET', ...(env.TOTP_ENC_KEY !== undefined ? ['TOTP_ENC_KEY'] : [])]) {
+    if (Buffer.byteLength((env[name] || '').trim()) < 32) throw new Error(name + ' must have at least 32 bytes')
+  }
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('TLS checks must be enabled')
+  if (!env.RESEND_API_KEY && !env.SMTP_HOST) throw new Error('Configure secure email delivery')
+}
+
+export function databaseConfig(env) {
+  const limits = {
+    max: 10, idleTimeoutMillis: 30000, connectionTimeoutMillis: 5000,
+    idle_in_transaction_session_timeout: 60000, statement_timeout: 30000,
+    allowExitOnIdle: true,
+  }
+  if (!env.DATABASE_URL) {
+    const host = env.DB_HOST || 'localhost'
+    if (isProduction(env) || !['localhost', '127.0.0.1', '::1'].includes(host)) {
+      throw new Error('A PostgreSQL DATABASE_URL is required outside local development')
+    }
+    return { ...limits, host, port: env.DB_PORT || 5432, database: env.DB_NAME || 'life_sheet',
+      user: env.DB_USER || 'postgres', password: env.DB_PASSWORD }
+  }
+
+  // pg reparses connectionString and lets URL parameters override supplied TLS options.
+  // Pass only the individual connection fields and never include the URL in an error.
+  let url, credentials
+  try {
+    url = new URL(env.DATABASE_URL)
+    credentials = { user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
+      database: decodeURIComponent(url.pathname.slice(1)) }
+  } catch { throw new Error('Invalid PostgreSQL DATABASE_URL') }
+  const host = url.hostname
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !host || host.includes('%') ||
+      !credentials.database || !credentials.user || !credentials.password || url.hash ||
+      isIP(host) || host.startsWith('[')) {
+    throw new Error('Use a PostgreSQL URL with a DNS hostname, database and credentials')
+  }
+  const internal = env.RENDER === 'true' && /^dpg-[a-z0-9]+-[a-z]$/.test(host)
+  const permitted = internal ? ['require'] : ['require', 'verify-full']
+  for (const [key, value] of url.searchParams) {
+    if (key !== 'sslmode' || !permitted.includes(value)) throw new Error('Unsupported database URL option')
+  }
+  // Render's single-label private-network endpoints present self-signed certificates.
+  // TLS is still mandatory. All other hosts require chain and hostname validation.
+  const ssl = { minVersion: 'TLSv1.2', rejectUnauthorized: !internal }
+  return { ...limits, ...credentials, host, port: Number(url.port || 5432), ssl }
+}
+
+export async function checkSecuritySchema(db) {
+  // No DDL or data reads on production boot. Deployment fails if prerequisites are missing.
+  for (const statement of [
+    'SELECT session_version, locked_until, deleted_at, admin_id FROM public."user" LIMIT 0',
+    'SELECT session_version, locked_until, deleted_at, is_active, totp_secret, totp_pending_secret FROM admin LIMIT 0',
+    'SELECT session_version, locked_until, totp_secret, totp_pending_secret FROM super_admin LIMIT 0',
+    'SELECT jti, role, subject_id, last_seen_at, revoked_at FROM auth_session LIMIT 0',
+    'SELECT purpose, code_hash, attempts, expires_at, consumed_at FROM email_otp LIMIT 0',
+    'SELECT token_hash, purpose, expires_at, used_at FROM password_reset_token LIMIT 0',
+    'SELECT action, meta FROM activity_log LIMIT 0',
+    'SELECT day, csv_content FROM activity_log_archive LIMIT 0',
+    'SELECT purge_after, legal_hold, restored_at FROM deleted_items LIMIT 0',
+  ]) await db.query(statement)
+}

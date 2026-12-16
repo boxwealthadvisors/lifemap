@@ -41,7 +41,7 @@ __MARKER_START__
   };
 
   function post(type, payload){
-    try { parent.postMessage({ source:"lifemap-mockup", type:type, page:PAGE, payload:payload||null }, "*"); }
+    try { parent.postMessage({ source:"lifemap-mockup", type:type, page:PAGE, payload:payload||null }, location.origin); }
     catch (e) {}
   }
 
@@ -93,7 +93,7 @@ __MARKER_START__
       if (PAGE === "goals") return { ROWS: ROWS.slice(), AGE: AGE, RET: RET, BASIS: BASIS, ASSETS: (typeof ASSETS !== "undefined" ? ASSETS.slice() : []), INCOMES: (typeof INCOMES !== "undefined" ? INCOMES.slice() : []) };
       if (PAGE === "loans") return { ROWS: ROWS.slice(), PLAN: PLAN.slice(), VIEW: VIEW };
       if (PAGE === "expenses") return { ROWS: ROWS.slice(), AGE: AGE, LIFE: LIFE, GINF: GINF, BASIS: BASIS, MODE: MODE, SOURCES: LM_SOURCES.slice() };
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error("LifeMap calculator unavailable"); }
     return {};
   }
 
@@ -225,7 +225,7 @@ __MARKER_START__
         if (st.SOURCES) setSources(st.SOURCES);
       }
     } catch (err) {
-      console.error("LifeMap setState failed", err);
+      console.error("LifeMap setState failed");
     }
   }
 
@@ -243,9 +243,12 @@ __MARKER_START__
         }
       });
     }
-    list.innerHTML = (names || []).map(function(n){
-      return "<option value=\"" + String(n).replace(/"/g, "&quot;") + "\"></option>";
-    }).join("");
+    list.replaceChildren();
+    (names || []).forEach(function(n){
+      var option = document.createElement("option");
+      option.value = String(n);
+      list.appendChild(option);
+    });
   }
 
   function ensureAcctCss(){
@@ -350,7 +353,11 @@ __MARKER_START__
         }
       }
       link.setAttribute("href", "#account");
-      link.innerHTML = String(label).replace(/</g, "&lt;") + ' <span aria-hidden="true">▾</span>';
+      link.textContent = String(label) + " ";
+      var caret = document.createElement("span");
+      caret.setAttribute("aria-hidden", "true");
+      caret.textContent = "▾";
+      link.appendChild(caret);
       // Do not reset theme here — parent / localStorage owns it. Only refresh the label.
       var btn = document.querySelector('.lm-acct-menu [data-act="theme"]');
       if (btn) btn.textContent = readStoredTheme() === "dark" ? "Light mode" : "Dark mode";

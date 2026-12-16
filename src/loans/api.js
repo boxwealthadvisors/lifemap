@@ -1,3 +1,5 @@
+import { warnExpiredSave } from '../lib/sessionNotice.js'
+
 export function createApi(base, clientId, preview = false) {
   // Only send the role's own token. Discard responses from superseded sessions.
   const token = () => (preview ? null : localStorage.getItem(clientId ? 'adminToken' : 'authToken'))
@@ -28,6 +30,7 @@ export function createApi(base, clientId, preview = false) {
     if (token() !== session) throw new Error('Session changed. Reload this plan.')
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
+      if (session) warnExpiredSave(method, response.status, error.error)
       throw new Error(error.error || error.message || 'Request failed. Please refresh and try again.')
     }
     if (response.headers.get('content-type')?.startsWith('image/')) return response.blob()

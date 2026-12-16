@@ -1,4 +1,6 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
+import { csvCell } from '../lib/csv.js';
 import bcrypt from 'bcryptjs';
 import { body, param, validationResult } from 'express-validator';
 import pool from '../config/database.js';
@@ -9,6 +11,8 @@ import {
   PRIVACY_CONTACT,
   RESET_TTL_MS,
   consumeOtp,
+  accountPurpose,
+  withAuthTransaction as withTx,
   createResetOrInviteToken,
   isBoxWealthEmail,
   isRegisterEntity,
@@ -31,13 +35,21 @@ import {
 } from '../lib/logArchive.js';
 
 const router = express.Router();
+const accountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many account changes. Try again later.' },
+});
 
 // ==================== HELPERS ====================
 
 function validationFailed(req, res) {
   const errors = validationResult(req);
   if (errors.isEmpty()) return false;
-  res.status(400).json({ error: errors.array()[0]?.msg || 'Validation failed', details: errors.array() });
+  const details = errors.array().map(({ path, msg }) => ({ path, msg }));
+  res.status(400).json({ error: details[0]?.msg || 'Validation failed', details });
   return true;
 }
 
@@ -47,6 +59,7 @@ const boxWealthEmail = (field, { optional = false } = {}) => {
   let chain = body(field);
   if (optional) chain = chain.optional({ values: 'falsy' });
   return chain
+    .isString().bail()
     .trim()
     .isEmail().withMessage('Enter a valid email address')
     .bail()
@@ -55,21 +68,6 @@ const boxWealthEmail = (field, { optional = false } = {}) => {
       return true;
     });
 };
-
-async function withTx(fn) {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await fn(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (error) {
-    try { await db.query('ROLLBACK'); } catch { /* ignore */ }
-    throw error;
-  } finally {
-    db.release();
-  }
-}
 
 const actorOf = (req) => ({
   actorRole: req.admin.role,
@@ -115,6 +113,7 @@ async function sendAccessLink(role, account) {
     purpose,
     ttlMs: purpose === 'invite' ? INVITE_TTL_MS : RESET_TTL_MS,
   });
+  if (!token) return { sent: false };
   const link = resetLink(token, purpose);
   const sent = await notifyEmail(
     account.email,
@@ -134,6 +133,7 @@ async function sendInvite(role, subjectId, email, label) {
     purpose: 'invite',
     ttlMs: INVITE_TTL_MS,
   });
+  if (!token) return false;
   const link = resetLink(token, 'invite');
   return notifyEmail(
     email,
@@ -150,7 +150,7 @@ function userSnapshot(row) {
 // Staff changing username / email / password: current password + an emailed "sensitive" code.
 // Sends the error response itself and returns null when something is missing or wrong; otherwise returns
 // `{ consume }`, which burns the emailed code (call it once the update is certain to go ahead).
-async function checkSensitiveProof({ res, passwordHash, currentPassword, otp, emailOnFile }) {
+async function checkSensitiveProof({ req, res, passwordHash, currentPassword, otp, emailOnFile }) {
   if (!currentPassword || !otp) {
     res.status(400).json({
       error: 'Changing your username, email or password needs your current password and the security code we email you',
@@ -169,7 +169,7 @@ async function checkSensitiveProof({ res, passwordHash, currentPassword, otp, em
   }
   return {
     consume: async () => {
-      const code = await consumeOtp(emailOnFile, 'sensitive', otp);
+      const code = await consumeOtp(emailOnFile, accountPurpose('sensitive', req.admin.role, req.admin), otp);
       if (code.error) {
         res.status(code.status || 400).json({ error: code.error });
         return false;
@@ -243,13 +243,13 @@ router.get('/admin/profile', authenticateAdmin, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Error fetching admin profile:', error);
+    console.error('Error fetching admin profile:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Advisor updates their own username, name, email, and/or password
-router.put('/admin/profile', authenticateAdmin, [
+router.put('/admin/profile', authenticateAdmin, accountLimiter, [
   body('username').optional({ values: 'falsy' }).trim().isLength({ min: 3 }),
   body('name').optional({ values: 'falsy' }).trim(),
   boxWealthEmail('email', { optional: true }),
@@ -285,7 +285,7 @@ router.put('/admin/profile', authenticateAdmin, [
     let proof = null;
     if (sensitiveChange) {
       proof = await checkSensitiveProof({
-        res,
+        req, res,
         passwordHash: currentRow.rows[0]?.password_hash,
         currentPassword,
         otp: req.body.otp,
@@ -334,15 +334,18 @@ router.put('/admin/profile', authenticateAdmin, [
     if (proof && !(await proof.consume())) return;
 
     updates.push('updated_at = NOW()');
-    values.push(req.admin.id);
-    const result = await pool.query(
-      `UPDATE admin SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING id, username, name, email, is_active`,
-      values
-    );
-
-    if (passwordChanging) {
-      await revokeAllSessions('admin', req.admin.id);
-    }
+    values.push(req.admin.id, req.admin.session_version ?? 1);
+    const result = await withTx(async db => {
+      const saved = await db.query(
+        `UPDATE admin SET ${updates.join(', ')}
+         WHERE id = $${paramCount} AND COALESCE(session_version,1) = $${paramCount + 1} AND is_active AND deleted_at IS NULL
+         RETURNING id, username, name, email, is_active`,
+        values
+      );
+      if (saved.rows.length && sensitiveChange) await revokeAllSessions('admin', req.admin.id, db);
+      return saved;
+    });
+    if (!result.rows.length) return res.status(401).json({ error: 'Access token expired. Please sign in again.' });
 
     if (sensitiveChange) {
       await notifySecurityChange({
@@ -359,20 +362,20 @@ router.put('/admin/profile', authenticateAdmin, [
     }
 
     res.json({
-      message: passwordChanging ? 'Account updated. Sign in again with your new password.' : 'Account updated',
-      reauthRequired: passwordChanging,
+      message: sensitiveChange ? 'Account updated. Please sign in again.' : 'Account updated',
+      reauthRequired: sensitiveChange,
       admin: { ...result.rows[0], role: 'admin' }
     });
   } catch (error) {
-    console.error('Error updating admin profile:', error);
+    console.error('Error updating admin profile:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Super admin updates their own username, email, and/or password
-router.put('/super-admin/profile', authenticateSuperAdmin, [
+router.put('/super-admin/profile', authenticateSuperAdmin, accountLimiter, [
   body('username').optional({ values: 'falsy' }).trim().isLength({ min: 3 }),
-  body('email').optional({ values: 'falsy' }).trim().isEmail().withMessage('Enter a valid email address'),
+  body('email').optional({ values: 'falsy' }).isString().bail().trim().isEmail().withMessage('Enter a valid email address'),
   body('password').optional({ values: 'falsy' }).custom((value) => {
     const problem = validateStrongPassword(value);
     if (problem) throw new Error(problem);
@@ -401,7 +404,7 @@ router.put('/super-admin/profile', authenticateSuperAdmin, [
     let proof = null;
     if (sensitiveChange) {
       proof = await checkSensitiveProof({
-        res,
+        req, res,
         passwordHash: currentRow.rows[0]?.password_hash,
         currentPassword,
         otp: req.body.otp,
@@ -439,15 +442,18 @@ router.put('/super-admin/profile', authenticateSuperAdmin, [
     if (proof && !(await proof.consume())) return;
 
     updates.push('updated_at = NOW()');
-    values.push(req.admin.id);
-    const result = await pool.query(
-      `UPDATE super_admin SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING id, username, email`,
-      values
-    );
-
-    if (passwordChanging) {
-      await revokeAllSessions('super_admin', req.admin.id);
-    }
+    values.push(req.admin.id, req.admin.session_version ?? 1);
+    const result = await withTx(async db => {
+      const saved = await db.query(
+        `UPDATE super_admin SET ${updates.join(', ')}
+         WHERE id = $${paramCount} AND COALESCE(session_version,1) = $${paramCount + 1}
+         RETURNING id, username, email`,
+        values
+      );
+      if (saved.rows.length && sensitiveChange) await revokeAllSessions('super_admin', req.admin.id, db);
+      return saved;
+    });
+    if (!result.rows.length) return res.status(401).json({ error: 'Access token expired. Please sign in again.' });
     if (sensitiveChange) {
       await notifySecurityChange({
         previousEmail,
@@ -463,12 +469,12 @@ router.put('/super-admin/profile', authenticateSuperAdmin, [
     }
 
     res.json({
-      message: passwordChanging ? 'Account updated. Sign in again with your new password.' : 'Account updated',
-      reauthRequired: passwordChanging,
+      message: sensitiveChange ? 'Account updated. Please sign in again.' : 'Account updated',
+      reauthRequired: sensitiveChange,
       admin: { ...result.rows[0], role: 'super_admin' }
     });
   } catch (error) {
-    console.error('Error updating super admin profile:', error);
+    console.error('Error updating super admin profile:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -492,7 +498,7 @@ router.get('/super-admin/admins', authenticateSuperAdmin, async (req, res) => {
 
     res.json({ admins: result.rows });
   } catch (error) {
-    console.error('Error fetching admins:', error);
+    console.error('Error fetching admins:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -550,7 +556,7 @@ router.post('/super-admin/admins', authenticateSuperAdmin, [
       admin
     });
   } catch (error) {
-    console.error('Error creating admin:', error);
+    console.error('Error creating admin:');
     if (error.code === '23505') {
       return res.status(400).json({ error: 'Admin username already exists' });
     }
@@ -610,9 +616,8 @@ async function offboardAdmin({ req, adminId, reassignTo, mode, reason }) {
     } else {
       await db.query('UPDATE admin SET is_active = FALSE, updated_at = NOW() WHERE id = $1', [adminId]);
     }
+    await revokeAllSessions('admin', adminId, db);
   });
-
-  await revokeAllSessions('admin', adminId);
 
   if (mode === 'delete') {
     await softDeleteEntity({
@@ -762,12 +767,16 @@ router.put('/super-admin/admins/:adminId', authenticateSuperAdmin, [
     if (updates.length > 0) {
       updates.push('updated_at = NOW()');
       values.push(adminId);
-      const result = await pool.query(
-        `UPDATE admin SET ${updates.join(', ')} WHERE id = $${paramCount}
-         RETURNING id, username, name, email, is_active, created_at, updated_at, last_login_at`,
-        values
-      );
-      admin = result.rows[0];
+      admin = await withTx(async db => {
+        const result = await db.query(
+          `UPDATE admin SET ${updates.join(', ')} WHERE id = $${paramCount} AND deleted_at IS NULL
+           RETURNING id, username, name, email, is_active, created_at, updated_at, last_login_at`,
+          values
+        );
+        if (result.rows.length && emailChanging) await revokeAllSessions('admin', adminId, db);
+        return result.rows[0];
+      });
+      if (!admin) return res.status(404).json({ error: 'Admin not found' });
     } else {
       const result = await pool.query(
         `SELECT id, username, name, email, is_active, created_at, updated_at, last_login_at
@@ -785,7 +794,6 @@ router.put('/super-admin/admins/:adminId', authenticateSuperAdmin, [
       );
       if (emailChanging) {
         await notifyEmail(email, 'Your LifeMap admin email was updated', 'This address is now the contact email for your LifeMap admin account.');
-        await revokeAllSessions('admin', adminId);
       }
       await logActivity({
         ...actorOf(req),
@@ -816,7 +824,7 @@ router.put('/super-admin/admins/:adminId', authenticateSuperAdmin, [
       resetLinkSent: resetOutcome ? resetOutcome.sent : undefined,
     });
   } catch (error) {
-    console.error('Error updating admin:', error);
+    console.error('Error updating admin:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -844,7 +852,7 @@ router.post('/super-admin/admins/:adminId/deactivate', authenticateSuperAdmin, [
       reassignedTo: outcome.reassignedTo,
     });
   } catch (error) {
-    console.error('Error deactivating admin:', error);
+    console.error('Error deactivating admin:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -875,7 +883,7 @@ router.delete('/super-admin/admins/:adminId', authenticateSuperAdmin, [
       reassignedTo: outcome.reassignedTo,
     });
   } catch (error) {
-    console.error('Error deleting admin:', error);
+    console.error('Error deleting admin:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -906,7 +914,7 @@ router.post('/admins/:id/send-reset', authenticateSuperAdmin, [idParam('id')], a
     }
     res.json({ message: outcome.purpose === 'invite' ? 'Invite email sent' : 'Reset link sent' });
   } catch (error) {
-    console.error('Error sending admin reset:', error);
+    console.error('Error sending admin reset:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -994,7 +1002,7 @@ router.put('/super-admin/users/:userId/transfer', authenticateSuperAdmin, [
 
     res.json({ message: 'User transferred successfully' });
   } catch (error) {
-    console.error('Error transferring user:', error);
+    console.error('Error transferring user:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1020,7 +1028,7 @@ router.get('/super-admin/users', authenticateSuperAdmin, async (req, res) => {
 
     res.json({ users: result.rows });
   } catch (error) {
-    console.error('Error fetching users:', error);
+    console.error('Error fetching users:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1038,14 +1046,14 @@ router.get('/admin/users', authenticateAdmin, async (req, res) => {
 
     res.json({ users: result.rows });
   } catch (error) {
-    console.error('Error fetching users:', error);
+    console.error('Error fetching users:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Create client (admin) - no password; invite email with set-password link
 router.post('/admin/users', authenticateAdmin, [
-  body('email').trim().isEmail().withMessage('Enter a valid email address'),
+  body('email').isString().bail().trim().isEmail().withMessage('Enter a valid email address'),
   body('name').trim().isLength({ min: 2 }).withMessage('Enter the client name'),
   body('admin_id').optional({ values: 'falsy' }).isInt({ min: 1 }),
 ], async (req, res) => {
@@ -1102,7 +1110,7 @@ router.post('/admin/users', authenticateAdmin, [
       user
     });
   } catch (error) {
-    console.error('Error creating user:', error);
+    console.error('Error creating user:');
     if (error.code === '23505') {
       return res.status(400).json({ error: 'User already exists with this email' });
     }
@@ -1129,7 +1137,7 @@ async function loadClientForAdmin(req, res, userId) {
 // Update a client assigned to this admin (name, email, optional reset link) - no passwords
 router.put('/admin/users/:userId', authenticateAdmin, [
   idParam('userId'),
-  body('email').optional({ values: 'falsy' }).trim().isEmail(),
+  body('email').optional({ values: 'falsy' }).isString().bail().trim().isEmail(),
   body('name').optional({ values: 'falsy' }).trim().isLength({ min: 2 }),
   body('sendResetLink').optional().isBoolean(),
 ], async (req, res) => {
@@ -1177,16 +1185,20 @@ router.put('/admin/users/:userId', authenticateAdmin, [
     let user = before;
     if (updates.length > 0) {
       updates.push('updated_at = NOW()');
-      values.push(userId);
-      const result = await pool.query(
-        `UPDATE "user" SET ${updates.join(', ')} WHERE id = $${paramCount}
-         RETURNING id, email, name, admin_id, last_login_at, created_at, updated_at`,
-        values
-      );
-      user = result.rows[0];
+      values.push(userId, before.admin_id);
+      user = await withTx(async db => {
+        const result = await db.query(
+          `UPDATE "user" SET ${updates.join(', ')}
+           WHERE id = $${paramCount} AND deleted_at IS NULL AND admin_id IS NOT DISTINCT FROM $${paramCount + 1}
+           RETURNING id, email, name, admin_id, last_login_at, created_at, updated_at`,
+          values
+        );
+        if (result.rows.length && emailChanging) await revokeAllSessions('client', userId, db);
+        return result.rows[0];
+      });
+      if (!user) return res.status(409).json({ error: 'Client assignment changed. Refresh and try again.' });
 
       if (emailChanging) {
-        await revokeAllSessions('client', userId);
         await notifyEmail(
           before.email,
           'Your LifeMap email address was changed',
@@ -1222,7 +1234,7 @@ router.put('/admin/users/:userId', authenticateAdmin, [
       resetLinkSent: resetOutcome ? resetOutcome.sent : undefined,
     });
   } catch (error) {
-    console.error('Error updating user:', error);
+    console.error('Error updating user:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1240,25 +1252,26 @@ router.delete('/admin/users/:userId', authenticateAdmin, [idParam('userId')], as
     const owned = await loadClientForAdmin(req, res, userId);
     if (!owned) return;
 
-    const full = await pool.query(
-      `SELECT id, email, name, admin_id, created_at, consent_version, consent_at, last_login_at
-       FROM "user" WHERE id = $1`,
-      [userId]
-    );
-
-    await pool.query(
-      'UPDATE "user" SET deleted_at = NOW(), delete_reason = $2, updated_at = NOW() WHERE id = $1',
-      [userId, reason]
-    );
-    await softDeleteEntity({
-      entityType: 'user',
-      entityId: Number(userId),
-      payload: userSnapshot(full.rows[0]),
-      deletedByRole: req.admin.role,
-      deletedById: req.admin.id,
-      reason,
+    const full = await withTx(async db => {
+      const result = await db.query(
+        `UPDATE "user" SET deleted_at = NOW(), delete_reason = $2, updated_at = NOW()
+         WHERE id = $1 AND deleted_at IS NULL AND admin_id IS NOT DISTINCT FROM $3
+         RETURNING id, email, name, admin_id, created_at, consent_version, consent_at, last_login_at`,
+        [userId, reason, owned.admin_id]
+      );
+      if (!result.rows.length) return null;
+      await softDeleteEntity({
+        entityType: 'user',
+        entityId: Number(userId),
+        payload: userSnapshot(result.rows[0]),
+        deletedByRole: req.admin.role,
+        deletedById: req.admin.id,
+        reason,
+      }, db);
+      await revokeAllSessions('client', userId, db);
+      return result;
     });
-    await revokeAllSessions('client', userId);
+    if (!full) return res.status(409).json({ error: 'Client assignment changed. Refresh and try again.' });
 
     await logActivity({
       ...actorOf(req),
@@ -1275,7 +1288,7 @@ router.delete('/admin/users/:userId', authenticateAdmin, [idParam('userId')], as
 
     res.json({ message: 'User deleted. It can be restored for 90 days.' });
   } catch (error) {
-    console.error('Error deleting user:', error);
+    console.error('Error deleting user:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1301,7 +1314,7 @@ router.post('/users/:id/send-reset', authenticateAdmin, [idParam('id')], async (
     }
     res.json({ message: outcome.purpose === 'invite' ? 'Invite email sent' : 'Reset link sent' });
   } catch (error) {
-    console.error('Error sending client reset:', error);
+    console.error('Error sending client reset:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1334,7 +1347,7 @@ router.get('/admin/users/:userId/profile', authenticateAdmin, async (req, res) =
 
     res.json({ user: client, profile: profileResult.rows[0] || null });
   } catch (error) {
-    console.error('Error fetching user profile:', error);
+    console.error('Error fetching user profile:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1492,17 +1505,10 @@ router.get('/activity-log', authenticateAdmin, async (req, res) => {
 
     res.json({ entries: rows.rows, total: countResult.rows[0].total, limit, offset });
   } catch (error) {
-    console.error('Error fetching activity log:', error);
+    console.error('Error fetching activity log:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
-
-function csvCell(value) {
-  let text = value === null || value === undefined ? '' : String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`; // neutralise spreadsheet formulas
-  if (/[",\n\r]/.test(text)) text = `"${text.replace(/"/g, '""')}"`;
-  return text;
-}
 
 router.get('/activity-log/export.csv', authenticateAdmin, async (req, res) => {
   try {
@@ -1548,7 +1554,7 @@ router.get('/activity-log/export.csv', authenticateAdmin, async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="lifemap-activity-log-${stamp}.csv"`);
     res.send(`\uFEFF${lines.join('\r\n')}\r\n`);
   } catch (error) {
-    console.error('Error exporting activity log:', error);
+    console.error('Error exporting activity log:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1564,7 +1570,7 @@ router.get('/activity-log/archives', authenticateAdmin, async (req, res) => {
     const data = await listLogArchives({ limit, offset });
     res.json(data);
   } catch (error) {
-    console.error('Error listing log archives:', error);
+    console.error('Error listing log archives:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1592,7 +1598,7 @@ router.get('/activity-log/archives/:day.csv', authenticateAdmin, async (req, res
     res.setHeader('Content-Disposition', `attachment; filename="lifemap-activity-log-${day}.csv"`);
     res.send(`\uFEFF${row.csv_content}`);
   } catch (error) {
-    console.error('Error downloading log archive:', error);
+    console.error('Error downloading log archive:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1608,8 +1614,8 @@ router.post('/activity-log/archives/run', authenticateAdmin, async (req, res) =>
       : await runDailyLogArchive();
     res.json({ message: 'Archive job finished', result });
   } catch (error) {
-    console.error('Error running log archive:', error);
-    res.status(500).json({ error: error.message || 'Internal server error' });
+    console.error('Error running log archive:');
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -1651,7 +1657,7 @@ router.get('/deleted-items', authenticateAdmin, async (req, res) => {
     );
     res.json({ items: result.rows });
   } catch (error) {
-    console.error('Error fetching deleted items:', error);
+    console.error('Error fetching deleted items:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1780,7 +1786,7 @@ router.post('/deleted-items/:id/restore', authenticateSuperAdmin, [idParam('id')
     if (error.statusCode === 400) {
       return res.status(400).json({ error: 'This item type cannot be restored' });
     }
-    console.error('Error restoring deleted item:', error);
+    console.error('Error restoring deleted item:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1820,7 +1826,7 @@ router.post('/deleted-items/:id/purge', authenticateSuperAdmin, [idParam('id')],
 
     res.json({ message: 'Permanently deleted' });
   } catch (error) {
-    console.error('Error purging deleted item:', error);
+    console.error('Error purging deleted item:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1851,7 +1857,7 @@ router.post('/deleted-items/:id/legal-hold', authenticateSuperAdmin, [
     });
     res.json({ message: hold ? 'Legal hold set. This item will not be purged.' : 'Legal hold released.', item });
   } catch (error) {
-    console.error('Error updating legal hold:', error);
+    console.error('Error updating legal hold:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1900,7 +1906,7 @@ router.get('/privacy-requests', authenticateAdmin, async (req, res) => {
     );
     res.json({ requests: result.rows });
   } catch (error) {
-    console.error('Error fetching privacy requests:', error);
+    console.error('Error fetching privacy requests:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1982,7 +1988,7 @@ router.patch('/privacy-requests/:id', authenticateAdmin, [
 
     res.json({ message: 'Privacy request updated', request: updated, clientNotified: statusChanged });
   } catch (error) {
-    console.error('Error updating privacy request:', error);
+    console.error('Error updating privacy request:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2028,7 +2034,7 @@ router.get('/access-review', authenticateSuperAdmin, async (req, res) => {
       unassignedClients: unassigned.rows[0].c,
     });
   } catch (error) {
-    console.error('Error building access review:', error);
+    console.error('Error building access review:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2096,7 +2102,7 @@ router.post('/access-review', authenticateSuperAdmin, [
       reassignedTo,
     });
   } catch (error) {
-    console.error('Error recording access review decision:', error);
+    console.error('Error recording access review decision:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2166,7 +2172,7 @@ router.post('/super-admin/associate-change', authenticateSuperAdmin, [
       accessLinkSent: Boolean(linkOutcome.sent),
     });
   } catch (error) {
-    console.error('Error processing associate change:', error);
+    console.error('Error processing associate change:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2190,7 +2196,7 @@ router.post('/activity/plan-view', authenticateAdmin, [
     });
     res.json({ logged });
   } catch (error) {
-    console.error('Error logging plan view:', error);
+    console.error('Error logging plan view:');
     res.status(500).json({ error: 'Internal server error' });
   }
 });

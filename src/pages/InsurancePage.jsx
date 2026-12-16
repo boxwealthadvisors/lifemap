@@ -6,6 +6,7 @@ import { useAdminUser } from '@/contexts/AdminUserContext';
 import ApiService from '@/services/api';
 import { useLifeSheetStore } from '@/store/enhanced-store';
 import { refreshPlanStore } from '@/lib/mockupSync';
+import { csvCell } from '@/loans/insights';
 import { asList, livingExpensesPresentValue } from '@/lib/planLinks';
 import { AlertTriangle } from 'lucide-react';
 import PageHeader from '@/components/PageHeader.jsx';
@@ -447,7 +448,7 @@ export default function InsurancePage() {
 
   useEffect(() => () => {
     rowsRef.current.forEach((row, index) => {
-      persistInsuranceRow(row, index).catch((error) => console.error('Error flushing insurance save', error));
+      persistInsuranceRow(row, index).catch(() => { console.error('Error flushing insurance save'); });
     });
   }, []);
 
@@ -498,7 +499,7 @@ export default function InsurancePage() {
       clearTimeout(window[timeoutKey]);
       
       window[timeoutKey] = setTimeout(() => {
-        persistInsuranceRow(row, rowIndex).catch((error) => console.error('Error saving insurance:', error));
+        persistInsuranceRow(row, rowIndex).catch(() => { console.error('Error saving insurance'); });
       }, 400);
     } catch (error) {
       console.error('Error in handleCellChange:', error);
@@ -523,7 +524,7 @@ export default function InsurancePage() {
       row.notes || ''
     ]));
     const content = [headers, ...csvRows]
-      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .map(row => row.map(csvCell).join(','))
       .join('\n');
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

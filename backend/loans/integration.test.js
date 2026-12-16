@@ -18,7 +18,7 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
   await db.exec(`
     ALTER TABLE "user" ADD COLUMN name text, ADD COLUMN email text, ADD COLUMN session_version int DEFAULT 1;
     CREATE TABLE admin (id int primary key, is_active bool, deleted_at timestamp, name text, username text, email text, session_version int);
-    CREATE TABLE auth_session (id serial primary key,jti text,role text,subject_id int,revoked_at timestamp,last_seen_at timestamp);
+    CREATE TABLE auth_session (id serial primary key,jti text,role text,subject_id int,revoked_at timestamp,last_seen_at timestamp DEFAULT NOW());
     INSERT INTO admin(id,is_active) VALUES (1,true);
     INSERT INTO "user"(id,admin_id) VALUES (10,1),(11,2);
     INSERT INTO auth_session(jti,role,subject_id) VALUES ('c','client',10),('a','admin',1);

@@ -98,28 +98,29 @@ export function otpauthUrl({ secret, account, issuer = TOTP_ISSUER }) {
 // ---- at-rest protection for stored secrets (AES-256-GCM, key from TOTP_ENC_KEY or JWT_SECRET) ----
 
 function encKey() {
-  return crypto
-    .createHash('sha256')
-    .update(process.env.TOTP_ENC_KEY || process.env.JWT_SECRET || 'lifemap-totp')
-    .digest()
+  // Keep the original key derivation so enrolled authenticators continue to work.
+  const key = process.env.TOTP_ENC_KEY || process.env.JWT_SECRET
+  if (!key) throw new Error('Authenticator key is missing')
+  return crypto.createHash('sha256').update(key).digest()
 }
 
 export function encryptTotpSecret(secret) {
   const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', encKey(), iv)
+  const cipher = crypto.createCipheriv('aes-256-gcm', encKey(), iv, { authTagLength: 16 })
   const ct = Buffer.concat([cipher.update(String(secret), 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
   return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`
 }
 
-// Returns the base32 secret, or null when it cannot be decrypted. Plain base32 values pass through.
+// Old base32 records are supported, but malformed or unknown ciphertext is never a secret.
 export function decryptTotpSecret(stored) {
   if (!stored) return null
   const text = String(stored)
-  if (!text.startsWith('enc:v1:')) return text
+  if (!text.startsWith('enc:v1:')) return /^[A-Z2-7]{16,}={0,6}$/i.test(text) ? text : null
   try {
-    const [, , iv, tag, ct] = text.split(':')
-    const decipher = crypto.createDecipheriv('aes-256-gcm', encKey(), Buffer.from(iv, 'base64'))
+    const [, , iv, tag, ct, extra] = text.split(':')
+    if (extra !== undefined || !ct || Buffer.from(iv, 'base64').length !== 12) return null
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encKey(), Buffer.from(iv, 'base64'), { authTagLength: 16 })
     decipher.setAuthTag(Buffer.from(tag, 'base64'))
     return Buffer.concat([decipher.update(Buffer.from(ct, 'base64')), decipher.final()]).toString('utf8')
   } catch {

@@ -1,12 +1,18 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import { body, validationResult } from 'express-validator';
 import pool from '../config/database.js';
+import { classifyExpense } from '../lib/expenseClassification.js';
 import { CORE_COLUMN_DEFINITIONS } from '../constants/columns.js';
 import { handleLoanError, inWorkspace, positiveId, requireLoan } from '../loans/access.js';
 import { personalPlan, planAmounts } from '../loans/register.js';
 import { logActivity, softDeleteRegisterRow } from '../lib/security.js';
 
 const router = express.Router();
+
+// Driver diagnostics can include SQL, request values, or entire financial records.
+const dbErrorCode = (error) => typeof error?.code === 'string' && /^[A-Z0-9]{5}$/.test(error.code) ? error.code : 'ERROR';
+const fieldErrors = (errors) => errors.array().map(({ type, msg, path, location }) => ({ type, msg, path, location }));
 
 // Share the workspace's owner lock. A legacy write must either finish before the first
 // register edit (which bumps/checks the version), or see the managed row and stop.
@@ -24,11 +30,43 @@ async function writeLegacyPlan(req, res, work) {
   }
 }
 
+// Authentication and staff assignment are upstream. Reject conflicting client hints
+// at this boundary before any data changes or outbound requests.
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.body != null && (typeof req.body !== 'object' || Array.isArray(req.body)))
+    return res.status(400).json({ error: 'Expected a record.' });
+  if (!req.user?.id) return res.status(401).json({ error: 'Please sign in.' });
+  if (req.admin && !['admin', 'super_admin'].includes(req.admin.role))
+    return res.status(403).json({ error: 'Access denied.' });
+  try {
+    const ownerId = positiveId(req.user.id);
+    for (const source of [req.body, req.query]) {
+      for (const field of ['userId', 'user_id', 'ownerId', 'owner_id']) {
+        if (source?.[field] != null) requireLoan(positiveId(source[field]) === ownerId, 'Access denied.', 403);
+      }
+    }
+  } catch (error) {
+    return handleLoanError(error, res);
+  }
+  next();
+});
+
+for (const param of ['profileId', 'goalId', 'expenseId', 'loanId', 'assetId', 'tagId', 'columnId', 'insuranceId', 'categoryId']) {
+  router.param(param, (req, res, next, id) => {
+    try {
+      positiveId(id);
+    } catch (error) {
+      return handleLoanError(error, res);
+    }
+    next();
+  });
+}
+
 async function lockLegacyRow(db, req, table, id) {
-  const { rows } = await db.query(`SELECT to_jsonb(r) AS row FROM ${table} r WHERE id=$1 FOR UPDATE`, [positiveId(id)]);
+  const { rows } = await db.query(`SELECT to_jsonb(r) AS row FROM ${table} r WHERE id=$1 AND user_id=$2 FOR UPDATE`, [positiveId(id), req.user.id]);
   const row = rows[0]?.row;
-  requireLoan(row, 'Record not found.', 404);
-  requireLoan(row.user_id === req.user.id, 'Access denied.', 403);
+  requireLoan(row, 'Record unavailable.', 403);
   if (table === 'financial_expense') {
     requireLoan(!row.rai_inactive, 'This repayment is inactive. Reload your expenses.', 409);
     if (row.rai_generated || row.rai_manual) {
@@ -100,27 +138,27 @@ const logPlanEdit = async ({ req, target, op, rowId }) => {
       meta: { op, clientId, by: byStaff ? req.admin.role : 'client' },
     });
   } catch (error) {
-    console.error('plan_edit log failed', error.message);
+    console.error('plan_edit log failed', dbErrorCode(error));
   }
 };
 
 router.use((req, res, next) => {
   const op = PLAN_EDIT_OPS[req.method];
   if (!op || req._planEditHooked) return next();
-  const match = req.path.match(/^\/([a-z-]+)(?:\/(\d+))?\/?$/);
-  const target = match ? PLAN_EDIT_TARGETS[match[1]] : null;
+  const match = req.path.toLowerCase().match(/^\/([a-z-]+)(?:\/(\d+))?\/?$/);
+  const target = match && Object.hasOwn(PLAN_EDIT_TARGETS, match[1]) ? PLAN_EDIT_TARGETS[match[1]] : null;
   if (!target) return next();
   req._planEditHooked = true;
 
-  let captured = null;
+  let createdId = null;
   const originalJson = res.json.bind(res);
   res.json = (body) => {
-    captured = body;
+    if (!match[2]) createdId = idFromResponse(body);
     return originalJson(body);
   };
   res.on('finish', () => {
     if (res.statusCode < 200 || res.statusCode >= 300) return;
-    const rowId = match[2] ? Number(match[2]) : idFromResponse(captured);
+    const rowId = match[2] ? Number(match[2]) : createdId;
     logPlanEdit({ req, target, op, rowId });
   });
   next();
@@ -135,6 +173,17 @@ const archiveRow = (req, table, id, db) => softDeleteRegisterRow({
   deletedById: req.admin ? req.admin.id : req.user.id,
   reason: req.admin ? 'Deleted by staff from the client plan' : 'Deleted by client',
 }, db);
+
+// Authorize, archive and delete under one lock. Tables are hard-coded by each caller.
+function deletePlanRow(req, res, table, id, label) {
+  return writeLegacyPlan(req, res, async db => {
+    const { rows } = await db.query(
+      `SELECT id FROM ${table} WHERE id=$1 AND user_id=$2 FOR UPDATE`, [id, req.user.id]);
+    requireLoan(rows.length, label + ' not found', 404);
+    await archiveRow(req, table, id, db);
+    return { message: label + ' deleted successfully' };
+  });
+}
 
 // Admin context contains the checked client, so the path must agree with it too.
 const checkUserAccess = (req, userId) => {
@@ -180,11 +229,14 @@ const asDecimalRate = (value, fallback = 0.06) => {
   return n > 1 ? n / 100 : n;
 };
 
-const loanProfileId = async (db, req) => {
-  const selected = req.body.profile_id || req.body.profileId;
+// All client-supplied profile references are resolved under the checked owner.
+const ownedProfileId = async (db, req) => {
+  const choices = [req.body.profile_id, req.body.profileId].filter(id => id != null && id !== '').map(positiveId);
+  const selected = choices[0] ?? null;
+  requireLoan(choices.every(id => id === selected), 'Conflicting profile references.');
   const { rows } = await db.query(
     'SELECT id FROM financial_profile WHERE user_id=$1 AND ($2::int IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1',
-    [req.user.id, selected ? positiveId(selected) : null]
+    [req.user.id, selected]
   );
   requireLoan(!selected || rows.length, 'Profile unavailable.', 403);
   return rows[0]?.id ?? null;
@@ -194,8 +246,6 @@ const asJson = (value) => {
   if (value == null) return '{}';
   return typeof value === 'string' ? value : JSON.stringify(value);
 };
-
-const sameUser = (a, b) => Number(a) === Number(b);
 
 // Numeric columns reject '' from the register, so blank cells must land as NULL.
 const numOrNull = (value) => {
@@ -235,7 +285,8 @@ const insertAssetRow = async ({ userId, profileId, name, tag, currentValue, cust
       ]
     );
   } catch (error) {
-    console.warn('Asset insert with extra columns failed, retrying core columns:', error.message);
+    if (error.code !== '42703') throw error;
+    console.warn('Asset insert with extra columns failed, retrying core columns:', dbErrorCode(error));
     return pool.query(
       `INSERT INTO assets (user_id, profile_id, name, tag, current_value, custom_data)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING *`,
@@ -254,7 +305,8 @@ const insertWorkAssetRow = async ({ userId, profileId, stream, amount, growthRat
       [userId, profileId, stream || 'Income stream', amount || 0, rate, end, notes || null, color || null]
     );
   } catch (error) {
-    console.warn('Work asset insert with extra columns failed, retrying core columns:', error.message);
+    if (error.code !== '42703') throw error;
+    console.warn('Work asset insert with extra columns failed, retrying core columns:', dbErrorCode(error));
     return pool.query(
       `INSERT INTO work_assets (user_id, profile_id, stream, amount, growth_rate, end_age)
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
@@ -283,14 +335,14 @@ router.get('/source-preferences', async (req, res) => {
       [req.user.id]
     );
     
-    const preferences = {};
+    const preferences = Object.create(null);
     result.rows.forEach(row => {
       preferences[row.component] = row.source;
     });
     
     res.json({ preferences });
   } catch (error) {
-    console.error('Error fetching source preferences:', error);
+    console.error('Error fetching source preferences:', dbErrorCode(error));
     res.status(500).json({ error: 'Failed to fetch source preferences' });
   }
 });
@@ -302,7 +354,7 @@ router.post('/source-preferences', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { component, source } = req.body;
@@ -316,7 +368,7 @@ router.post('/source-preferences', [
 
     res.json({ success: true, component, source });
   } catch (error) {
-    console.error('Error updating source preference:', error);
+    console.error('Error updating source preference:', dbErrorCode(error));
     res.status(500).json({ error: 'Failed to update source preference' });
   }
 });
@@ -340,7 +392,7 @@ router.post('/profile', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     // Filter out undefined values for dynamic query
@@ -384,7 +436,7 @@ router.post('/profile', [
       profile: result.rows[0]
     });
   } catch (error) {
-    console.error('Profile creation error:', error);
+    console.error('Profile creation error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -393,7 +445,6 @@ router.get('/profile/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
     
-    // Check access (allows admin override)
     if (!checkUserAccess(req, userId)) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -405,7 +456,6 @@ router.get('/profile/:userId', async (req, res) => {
 
     // If no profile exists, create a default one
     if (result.rows.length === 0) {
-      console.log(`Creating default financial profile for user ${userId}`);
       
       const defaultProfile = {
         age: 32,
@@ -432,12 +482,11 @@ router.get('/profile/:userId', async (req, res) => {
       );
 
       result = insertResult;
-      console.log(`Default financial profile created for user ${userId}`);
     }
 
     res.json({ profile: result.rows[0] });
   } catch (error) {
-    console.error('Profile fetch error:', error);
+    console.error('Profile fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -460,27 +509,13 @@ router.put('/profile/:profileId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { profileId } = req.params;
     const updates = [];
     const values = [];
     let paramCount = 1;
-
-    // Check if profile belongs to user
-    const profileCheck = await pool.query(
-      'SELECT user_id FROM financial_profile WHERE id = $1',
-      [profileId]
-    );
-
-    if (profileCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Financial profile not found' });
-    }
-
-    if (profileCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
 
     const allowed = new Set([
       'age', 'current_annual_gross_income', 'work_tenure_years',
@@ -500,16 +535,17 @@ router.put('/profile/:profileId', [
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    values.push(profileId);
-    const query = `UPDATE financial_profile SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} RETURNING *`;
+    values.push(profileId, req.user.id);
+    const query = `UPDATE financial_profile SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
     const result = await pool.query(query, values);
+    if (!result.rows.length) return res.status(404).json({ error: 'Financial profile not found' });
 
     res.json({
       message: 'Profile updated successfully',
       profile: result.rows[0]
     });
   } catch (error) {
-    console.error('Profile update error:', error);
+    console.error('Profile update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -533,12 +569,10 @@ router.post('/goal', [
   body('notes').optional().trim()
 ], async (req, res) => {
   try {
-    console.log('🎯 Goal creation request body:', req.body);
     
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      console.log('❌ Validation errors:', errors.array());
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     // Map Life Sheet fields to LifeMaps schema
@@ -551,27 +585,14 @@ router.post('/goal', [
     const funding_source = req.body.funding_source ?? null;
     const on_track = req.body.on_track ?? false;
     
-    console.log('🎯 Mapped values:', { name, target_amount, target_year, term });
-
     // Build dynamic query for goal creation
     const fields = ['user_id'];
     const values = [req.user.id];
 
-    // Add profile_id if provided, otherwise get the latest profile
-    const profileId = req.body.profile_id || req.body.profileId;
+    const profileId = await ownedProfileId(pool, req);
     if (profileId) {
       fields.push('profile_id');
       values.push(profileId);
-    } else {
-      // Get the latest profile for this user
-      const profileResult = await pool.query(
-        'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-        [req.user.id]
-      );
-      if (profileResult.rows.length > 0) {
-        fields.push('profile_id');
-        values.push(profileResult.rows[0].id);
-      }
     }
 
     if (name !== null && name !== undefined) { fields.push('name'); values.push(name); }
@@ -593,20 +614,14 @@ router.post('/goal', [
     const placeholders = fields.map((_, index) => `$${index + 1}`).join(', ');
     const query = `INSERT INTO financial_goal (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
     
-    console.log('🎯 SQL Query:', query);
-    console.log('🎯 Values:', values);
-    
     const result = await pool.query(query, values);
-    
-    console.log('🎯 Created goal:', result.rows[0]);
 
     res.status(201).json({
       message: 'Financial goal created successfully',
       goal: result.rows[0]
     });
   } catch (error) {
-    console.error('Goal creation error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    handleLoanError(error, res);
   }
 });
 
@@ -647,7 +662,7 @@ router.get('/goal/:userId', async (req, res) => {
 
     res.json({ goals: mappedGoals });
   } catch (error) {
-    console.error('Goals fetch error:', error);
+    console.error('Goals fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -671,27 +686,13 @@ router.put('/goal/:goalId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { goalId } = req.params;
     const updates = [];
     const values = [];
     let paramCount = 1;
-
-    // Check ownership
-    const goalCheck = await pool.query(
-      'SELECT user_id FROM financial_goal WHERE id = $1',
-      [goalId]
-    );
-
-    if (goalCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Goal not found' });
-    }
-
-    if (goalCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
 
     // Build dynamic update query with field mapping
     const goalColumns = new Set([
@@ -713,57 +714,27 @@ router.put('/goal/:goalId', [
       paramCount++;
     });
     
-    console.log('🎯 Goal update - updates:', updates);
-    console.log('🎯 Goal update - values:', values);
-    console.log('🎯 Goal update - custom_data:', req.body.custom_data);
-    console.log('🎯 Goal update - custom_data type:', typeof req.body.custom_data);
-    console.log('🎯 Goal update - custom_data stringified:', JSON.stringify(req.body.custom_data));
-    console.log('🎯 Goal update - full request body:', JSON.stringify(req.body));
-
     if (updates.length === 0) {
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    values.push(goalId);
-    const query = `UPDATE financial_goal SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} RETURNING *`;
+    values.push(goalId, req.user.id);
+    const query = `UPDATE financial_goal SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
     const result = await pool.query(query, values);
+    if (!result.rows.length) return res.status(404).json({ error: 'Goal not found' });
 
     res.json({
       message: 'Goal updated successfully',
       goal: result.rows[0]
     });
   } catch (error) {
-    console.error('Goal update error:', error);
+    console.error('Goal update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-router.delete('/goal/:goalId', async (req, res) => {
-  try {
-    const { goalId } = req.params;
-
-    // Check ownership
-    const goalCheck = await pool.query(
-      'SELECT user_id FROM financial_goal WHERE id = $1',
-      [goalId]
-    );
-
-    if (goalCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Goal not found' });
-    }
-
-    if (goalCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    await archiveRow(req, 'financial_goal', goalId);
-
-    res.json({ message: 'Goal deleted successfully' });
-  } catch (error) {
-    console.error('Goal deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/goal/:goalId', (req, res) =>
+  deletePlanRow(req, res, 'financial_goal', req.params.goalId, 'Goal'));
 
 // Expenses routes (singular)
 router.post('/expense', [
@@ -792,7 +763,7 @@ router.post('/expense', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     // Map Life Sheet fields to LifeMaps schema
@@ -816,21 +787,10 @@ router.post('/expense', [
     const fields = ['user_id'];
     const values = [req.user.id];
 
-    // Add profile_id if provided, otherwise get the latest profile
-    const profileId = req.body.profile_id || req.body.profileId;
+    const profileId = await ownedProfileId(pool, req);
     if (profileId) {
       fields.push('profile_id');
       values.push(profileId);
-    } else {
-      // Get the latest profile for this user
-      const profileResult = await pool.query(
-        'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-        [req.user.id]
-      );
-      if (profileResult.rows.length > 0) {
-        fields.push('profile_id');
-        values.push(profileResult.rows[0].id);
-      }
     }
 
     if (description !== null && description !== undefined) { fields.push('description'); values.push(description); }
@@ -859,8 +819,7 @@ router.post('/expense', [
       expense: result.rows[0]
     });
   } catch (error) {
-    console.error('Expense creation error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    handleLoanError(error, res);
   }
 });
 
@@ -880,7 +839,7 @@ router.get('/expense/:userId', async (req, res) => {
 
     res.json({ expenses: result.rows });
   } catch (error) {
-    console.error('Expenses fetch error:', error);
+    console.error('Expenses fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -905,7 +864,7 @@ router.put('/expense/:expenseId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { expenseId } = req.params;
@@ -934,7 +893,7 @@ router.put('/expense/:expenseId', [
     
     const usedColumns = new Set();
     Object.entries(req.body).forEach(([key, value]) => {
-      if (value !== undefined && fieldMap[key]) {
+      if (value !== undefined && Object.hasOwn(fieldMap, key)) {
         const dbColumn = fieldMap[key];
         let nextValue = value;
         if (dbColumn === 'personal_inflation') nextValue = asDecimalRate(value, 0.06);
@@ -966,7 +925,7 @@ router.put('/expense/:expenseId', [
       return { message: 'Expense updated successfully', expense: result.rows[0] };
     });
   } catch (error) {
-    console.error('Expense update error:', error);
+    console.error('Expense update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -986,88 +945,25 @@ router.delete('/expense/:expenseId', (req, res) => writeLegacyPlan(req, res, asy
   return { message: 'Expense deleted successfully' };
 }));
 
-const LIFEMAP_EXPENSE_CATS = [
-  'Housing & rent', 'Food & groceries', 'Utilities & bills', 'Transport & fuel',
-  'Healthcare', 'Education', 'Insurance premiums', 'Loan EMI', 'Domestic help',
-  'Dining & entertainment', 'Travel & holidays', 'Shopping & personal',
-  'Subscriptions', 'Savings & investments', 'Other',
-];
+// Bound optional paid calls by the authenticated actor, even when staff switch clients.
+const suggestionLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
+  keyGenerator: req => req.admin ? req.admin.role + '/' + req.admin.id : 'client/' + req.user.id,
+  skip: () => process.env.ENABLE_EXTERNAL_CLASSIFICATION !== 'true',
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many expense suggestions. Please try again in a minute.' },
+});
 
-const classifyWithOpenAI = async (description) => {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return null;
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      temperature: 0.2,
-      max_tokens: 80,
-      messages: [
-        { role: 'system', content: 'You are a financial expense classification assistant. Always respond with valid JSON only.' },
-        {
-          role: 'user',
-          content: `Classify this expense into exactly one category from this list:\n${LIFEMAP_EXPENSE_CATS.map((c) => `- ${c}`).join('\n')}\n\nExpense: "${description}"\n\nRespond ONLY with: {"category":"CategoryName"}`,
-        },
-      ],
-    }),
-  });
-  if (!response.ok) return null;
-  const data = await response.json();
-  let text = data?.choices?.[0]?.message?.content?.trim() || '';
-  if (text.startsWith('```')) {
-    text = text.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-  }
-  const parsed = JSON.parse(text);
-  const category = String(parsed.category || '').trim();
-  if (!category) return null;
-  const exact = LIFEMAP_EXPENSE_CATS.find((c) => c.toLowerCase() === category.toLowerCase());
-  const loose = LIFEMAP_EXPENSE_CATS.find((c) => c.toLowerCase().includes(category.toLowerCase()) || category.toLowerCase().includes(c.toLowerCase().split(/[&/]/)[0].trim()));
-  return { category: exact || loose || 'Other', subcategory: description };
-};
-
-// Classify expense using LLM (Python classifier, then OpenAI fallback)
-router.post('/expense/classify', [
-  body('description').notEmpty().trim(),
-  body('user_id').optional().isInt()
+router.post('/expense/classify', suggestionLimit, [
+  body('description').isString().bail().trim().isLength({ min: 1, max: 255 })
 ], async (req, res) => {
-  try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
-    }
-
-    const { description, user_id } = req.body;
-    const userId = user_id || req.user?.id;
-    const classifierUrl = process.env.CLASSIFIER_SERVICE_URL;
-
-    if (classifierUrl) {
-      try {
-        const response = await fetch(`${classifierUrl.replace(/\/$/, '')}/classify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ description, user_id: userId }),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (response.ok) {
-          const result = await response.json();
-          if (result?.category) return res.json(result);
-        }
-      } catch (error) {
-        console.warn('Classifier service unavailable, using OpenAI fallback:', error.message);
-      }
-    }
-
-    const fallback = await classifyWithOpenAI(description);
-    if (fallback) return res.json(fallback);
-    return res.status(503).json({ error: 'Expense classification is unavailable' });
-  } catch (error) {
-    console.error('Expense classification error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
   }
+  res.json(await classifyExpense(req.body.description));
 });
 
 // Don't expose a new legacy loan until its EMI is saved. Otherwise a concurrent
@@ -1111,13 +1007,13 @@ router.post('/loan', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     return writeLegacyPlan(req, res, async db => {
       const data = {
         user_id: req.user.id,
-        profile_id: await loanProfileId(db, req),
+        profile_id: await ownedProfileId(db, req),
         lender: req.body.lender ?? req.body.provider,
         type: req.body.type,
         start_date: req.body.start_date,
@@ -1141,7 +1037,7 @@ router.post('/loan', [
       return { message: 'Loan created successfully', loan };
     });
   } catch (error) {
-    console.error('Loan creation error:', error);
+    console.error('Loan creation error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1178,7 +1074,7 @@ router.get('/loan/:userId', async (req, res) => {
           loanExpiry = new Date().getFullYear() + 35;
         }
       } catch (error) {
-        console.error('❌ Error parsing end_date:', error, 'for loan:', loan.id);
+        console.warn('Invalid loan end date');
         loanExpiry = new Date().getFullYear() + 35;
       }
       
@@ -1207,9 +1103,8 @@ router.get('/loan/:userId', async (req, res) => {
 
     res.json({ loans: mappedLoans });
   } catch (error) {
-    console.error('Loans fetch error:', error);
-    console.error('Error stack:', error.stack);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    console.error('Loans fetch error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -1230,7 +1125,7 @@ router.put('/loan/:loanId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { loanId } = req.params;
@@ -1275,7 +1170,7 @@ router.put('/loan/:loanId', [
       return { message: 'Loan updated successfully', loan };
     });
   } catch (error) {
-    console.error('Loan update error:', error);
+    console.error('Loan update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1360,7 +1255,7 @@ router.post('/asset', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { name, tag, current_value, custom_data } = req.body;
@@ -1370,36 +1265,23 @@ router.post('/asset', [
         error: 'Validation failed',
         details: [{
           type: 'field',
-          value: tag,
           msg: 'Invalid tag. Must be one of: ' + DEFAULT_ASSET_TAGS.join(', ') + ' or a saved custom tag',
           path: 'tag',
           location: 'body'
         }]
       });
     }
-    await ensureAssetTag(req.user.id, tag).catch((error) => {
-      console.warn('ensureAssetTag skipped:', error.message);
-    });
-
-    // Get profile_id if provided, otherwise get the latest profile
-    const profileId = req.body.profile_id || req.body.profileId;
-    let finalProfileId = profileId;
-    
+    let finalProfileId = await ownedProfileId(pool, req);
     if (!finalProfileId) {
-      const profileResult = await pool.query(
-        'SELECT id FROM financial_profile WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
-        [req.user.id]
+      const created = await pool.query(
+        'INSERT INTO financial_profile (user_id, age, lifespan_years, income_growth_rate, asset_growth_rate) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+        [req.user.id, 32, 85, 0.08, 0.11]
       );
-      if (profileResult.rows.length > 0) {
-        finalProfileId = profileResult.rows[0].id;
-      } else {
-        const created = await pool.query(
-          'INSERT INTO financial_profile (user_id, age, lifespan_years, income_growth_rate, asset_growth_rate) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-          [req.user.id, 32, 85, 0.08, 0.11]
-        );
-        finalProfileId = created.rows[0].id;
-      }
+      finalProfileId = created.rows[0].id;
     }
+    await ensureAssetTag(req.user.id, tag).catch((error) => {
+      console.warn('ensureAssetTag skipped:', dbErrorCode(error));
+    });
 
     const result = await insertAssetRow({
       userId: req.user.id,
@@ -1429,8 +1311,7 @@ router.post('/asset', [
       asset: result.rows[0]
     });
   } catch (error) {
-    console.error('Asset creation error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    handleLoanError(error, res);
   }
 });
 
@@ -1450,7 +1331,7 @@ router.get('/asset/:userId', async (req, res) => {
 
     res.json({ assets: result.rows });
   } catch (error) {
-    console.error('Assets fetch error:', error);
+    console.error('Assets fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1465,16 +1346,11 @@ router.put('/asset/:assetId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { assetId } = req.params;
     const { name, tag, current_value, custom_data } = req.body;
-    
-    console.log('🔍 Asset update request:', { assetId, name, tag, current_value, custom_data });
-    console.log('🔍 Custom_data type:', typeof custom_data);
-    console.log('🔍 Custom_data stringified:', JSON.stringify(custom_data));
-    console.log('🔍 Custom_data parsed:', custom_data);
 
     // Validate tag if provided - default LifeMap tags always allowed
     if (tag) {
@@ -1483,30 +1359,12 @@ router.put('/asset/:assetId', [
           error: 'Validation failed', 
           details: [{ 
             type: 'field', 
-            value: tag, 
             msg: 'Invalid tag. Must be one of: ' + DEFAULT_ASSET_TAGS.join(', ') + ' or a saved custom tag', 
             path: 'tag', 
             location: 'body' 
           }] 
         });
       }
-      await ensureAssetTag(req.user.id, tag).catch((error) => {
-      console.warn('ensureAssetTag skipped:', error.message);
-    });
-    }
-
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM assets WHERE id = $1',
-      [assetId]
-    );
-
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Asset not found' });
-    }
-
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
     }
 
     // Build dynamic update query
@@ -1549,51 +1407,29 @@ router.put('/asset/:assetId', [
     }
 
     updates.push(`updated_at = NOW()`);
-    values.push(assetId);
+    values.push(assetId, req.user.id);
 
-    const query = `UPDATE assets SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING *`;
-    console.log('🔍 Asset update query:', query);
-    console.log('🔍 Asset update values:', values);
+    const query = `UPDATE assets SET ${updates.join(', ')} WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
     
     const result = await pool.query(query, values);
+    if (!result.rows.length) return res.status(404).json({ error: 'Asset not found' });
+    if (tag) await ensureAssetTag(req.user.id, tag).catch((error) => {
+      console.warn('ensureAssetTag skipped:', dbErrorCode(error));
+    });
 
     res.json({
       message: 'Asset updated successfully',
       asset: result.rows[0]
     });
   } catch (error) {
-    console.error('Asset update error:', error);
+    console.error('Asset update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Delete asset
-router.delete('/asset/:assetId', async (req, res) => {
-  try {
-    const { assetId } = req.params;
-
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM assets WHERE id = $1',
-      [assetId]
-    );
-
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Asset not found' });
-    }
-
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    await archiveRow(req, 'assets', assetId);
-
-    res.json({ message: 'Asset deleted successfully' });
-  } catch (error) {
-    console.error('Asset deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/asset/:assetId', (req, res) =>
+  deletePlanRow(req, res, 'assets', req.params.assetId, 'Asset'));
 
 // ==================== USER TAGS ROUTES ====================
 
@@ -1602,23 +1438,17 @@ router.get('/user-tags/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
     
-    console.log('🔍 Fetching tags for user:', userId, 'authenticated user:', req.user.id);
-    
     if (!checkUserAccess(req, userId)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    console.log('🔍 Querying user_tags table...');
     const result = await pool.query(
       'SELECT * FROM user_tags WHERE user_id = $1 ORDER BY tag_order, created_at',
       [userId]
     );
 
-    console.log('🔍 Tags query result:', result.rows);
-    
     // If no tags exist, create default tags for the user
     if (result.rows.length === 0) {
-      console.log('🔍 No tags found, creating default tags for user:', userId);
       
       const defaultTags = [
         { name: 'Investment', order: 0 },
@@ -1635,8 +1465,6 @@ router.get('/user-tags/:userId', async (req, res) => {
         );
       }
       
-      console.log('✅ Default tags created for user:', userId);
-      
       // Fetch the newly created tags
       const newResult = await pool.query(
         'SELECT * FROM user_tags WHERE user_id = $1 ORDER BY tag_order, created_at',
@@ -1648,8 +1476,8 @@ router.get('/user-tags/:userId', async (req, res) => {
       res.json({ tags: result.rows });
     }
   } catch (error) {
-    console.error('❌ User tags fetch error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    console.error('User tags fetch error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -1661,13 +1489,11 @@ router.post('/user-tag', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { tag_name, tag_order = 0 } = req.body;
     const userId = req.user.id;
-
-    console.log('🔍 Adding tag for user:', userId, 'tag:', tag_name);
 
     // Check if tag already exists for this user
     const existingTag = await pool.query(
@@ -1684,11 +1510,10 @@ router.post('/user-tag', [
       [userId, tag_name, tag_order]
     );
 
-    console.log('✅ Tag added successfully:', result.rows[0]);
     res.json({ tag: result.rows[0] });
   } catch (error) {
-    console.error('❌ User tag creation error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    console.error('User tag creation error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -1697,8 +1522,6 @@ router.delete('/user-tag/:tagId', async (req, res) => {
   try {
     const { tagId } = req.params;
     const userId = req.user.id;
-
-    console.log('🔍 Deleting tag:', tagId, 'for user:', userId);
 
     // Check ownership
     const tagCheck = await pool.query(
@@ -1720,47 +1543,15 @@ router.delete('/user-tag/:tagId', async (req, res) => {
       return res.status(400).json({ error: 'Cannot delete the last tag' });
     }
 
-    const result = await pool.query(
+    await pool.query(
       'DELETE FROM user_tags WHERE id = $1 AND user_id = $2 RETURNING id',
       [tagId, userId]
     );
 
-    console.log('✅ Tag deleted successfully:', result.rows[0]);
     res.json({ message: 'Tag deleted successfully' });
   } catch (error) {
-    console.error('❌ User tag deletion error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
-  }
-});
-
-// ==================== DEBUG ROUTES ====================
-
-// Check database schema (for debugging)
-router.get('/debug/schema', async (req, res) => {
-  try {
-    console.log('🔍 Checking production database schema...');
-    
-    // Check if custom_data column exists in assets table
-    const assetsColumns = await pool.query(`
-      SELECT column_name, data_type, is_nullable, column_default
-      FROM information_schema.columns 
-      WHERE table_name = 'assets' AND column_name = 'custom_data'
-    `);
-    
-    // Check if custom_data column exists in financial_goal table
-    const goalsColumns = await pool.query(`
-      SELECT column_name, data_type, is_nullable, column_default
-      FROM information_schema.columns 
-      WHERE table_name = 'financial_goal' AND column_name = 'custom_data'
-    `);
-    
-    res.json({
-      assets_custom_data_column: assetsColumns.rows,
-      goals_custom_data_column: goalsColumns.rows
-    });
-  } catch (error) {
-    console.error('❌ Schema check failed:', error);
-    res.status(500).json({ error: 'Schema check failed', details: error.message });
+    console.error('User tag deletion error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -1771,23 +1562,17 @@ router.get('/asset-columns/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
     
-    console.log('🔍 Fetching columns for user:', userId, 'authenticated user:', req.user.id);
-    
     if (!checkUserAccess(req, userId)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    console.log('🔍 Querying user_asset_columns table...');
     const result = await pool.query(
       'SELECT * FROM user_asset_columns WHERE user_id = $1 ORDER BY column_order, created_at',
       [userId]
     );
 
-    console.log('🔍 Columns query result:', result.rows);
-    
     // If no columns exist, create default columns for the user
     if (result.rows.length === 0) {
-      console.log('🔍 No columns found, creating default columns for user:', userId);
       
       const defaultColumns = CORE_COLUMN_DEFINITIONS;
       
@@ -1798,8 +1583,6 @@ router.get('/asset-columns/:userId', async (req, res) => {
           [userId, column.key, column.label, column.type, column.order]
         );
       }
-      
-      console.log('✅ Default columns created for user:', userId);
       
       // Fetch the newly created columns
       const newResult = await pool.query(
@@ -1812,14 +1595,15 @@ router.get('/asset-columns/:userId', async (req, res) => {
       res.json({ columns: result.rows });
     }
   } catch (error) {
-    console.error('❌ Asset columns fetch error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    console.error('Asset columns fetch error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Create custom column
 router.post('/asset-column', [
-  body('column_key').notEmpty().trim().isLength({ min: 1, max: 100 }),
+  body('column_key').isString().trim().isLength({ min: 1, max: 100 })
+    .custom(key => !['__proto__', 'constructor', 'prototype'].includes(key)),
   body('column_label').notEmpty().trim().isLength({ min: 1, max: 255 }),
   body('column_type').optional().isIn(['text', 'number', 'currency', 'date', 'email', 'url']),
   body('column_order').optional().isInt({ min: 0 })
@@ -1827,7 +1611,7 @@ router.post('/asset-column', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { column_key, column_label, column_type = 'text', column_order = 0 } = req.body;
@@ -1842,7 +1626,7 @@ router.post('/asset-column', [
       column: result.rows[0]
     });
   } catch (error) {
-    console.error('Asset column creation error:', error);
+    console.error('Asset column creation error:', dbErrorCode(error));
     if (error.code === '23505') { // Unique constraint violation
       res.status(400).json({ error: 'Column with this key already exists' });
     } else {
@@ -1860,25 +1644,11 @@ router.put('/asset-column/:columnId', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { columnId } = req.params;
     const { column_order, column_label, column_type } = req.body;
-
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM user_asset_columns WHERE id = $1',
-      [columnId]
-    );
-
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Column not found' });
-    }
-
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
 
     // Build update query dynamically
     const updateFields = [];
@@ -1907,17 +1677,18 @@ router.put('/asset-column/:columnId', [
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    updateValues.push(columnId);
-    const query = `UPDATE user_asset_columns SET ${updateFields.join(', ')} WHERE id = $${paramCount} RETURNING *`;
+    updateValues.push(columnId, req.user.id);
+    const query = `UPDATE user_asset_columns SET ${updateFields.join(', ')} WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
 
     const result = await pool.query(query, updateValues);
+    if (!result.rows.length) return res.status(404).json({ error: 'Column not found' });
 
     res.json({
       message: 'Column updated successfully',
       column: result.rows[0]
     });
   } catch (error) {
-    console.error('Asset column update error:', error);
+    console.error('Asset column update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1926,26 +1697,13 @@ router.put('/asset-column/:columnId', [
 router.delete('/asset-column/:columnId', async (req, res) => {
   try {
     const { columnId } = req.params;
-
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM user_asset_columns WHERE id = $1',
-      [columnId]
-    );
-
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Column not found' });
-    }
-
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    await pool.query('DELETE FROM user_asset_columns WHERE id = $1', [columnId]);
+    const result = await pool.query(
+      'DELETE FROM user_asset_columns WHERE id = $1 AND user_id = $2 RETURNING id', [columnId, req.user.id]);
+    if (!result.rows.length) return res.status(404).json({ error: 'Column not found' });
 
     res.json({ message: 'Column deleted successfully' });
   } catch (error) {
-    console.error('Asset column deletion error:', error);
+    console.error('Asset column deletion error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2039,7 +1797,7 @@ router.post('/work-asset', async (req, res) => {
     
     res.status(201).json(mappedAsset);
   } catch (error) {
-    console.error('Work asset creation error:', error);
+    console.error('Work asset creation error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2075,7 +1833,7 @@ router.get('/work-assets/:userId', async (req, res) => {
     
     res.json(mappedAssets);
   } catch (error) {
-    console.error('Work assets fetch error:', error);
+    console.error('Work assets fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2085,20 +1843,6 @@ router.put('/work-asset/:assetId', async (req, res) => {
   try {
     const { assetId } = req.params;
     const { stream, amount, growthRate, endAge, notes, color } = req.body;
-    
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM work_assets WHERE id = $1',
-      [assetId]
-    );
-    
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Work asset not found' });
-    }
-    
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
     
     const updates = [];
     const values = [];
@@ -2139,10 +1883,11 @@ router.put('/work-asset/:assetId', async (req, res) => {
       return res.status(400).json({ error: 'No fields to update' });
     }
     
-    values.push(assetId);
+    values.push(assetId, req.user.id);
     
-    const query = `UPDATE work_assets SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} RETURNING *`;
+    const query = `UPDATE work_assets SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
     const result = await pool.query(query, values);
+    if (!result.rows.length) return res.status(404).json({ error: 'Work asset not found' });
     
     // Map database fields to frontend field names
     const mappedAsset = {
@@ -2161,38 +1906,14 @@ router.put('/work-asset/:assetId', async (req, res) => {
     
     res.json(mappedAsset);
   } catch (error) {
-    console.error('Work asset update error:', error);
+    console.error('Work asset update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Delete work asset
-router.delete('/work-asset/:assetId', async (req, res) => {
-  try {
-    const { assetId } = req.params;
-    
-    // Check ownership
-    const ownershipResult = await pool.query(
-      'SELECT user_id FROM work_assets WHERE id = $1',
-      [assetId]
-    );
-    
-    if (ownershipResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Work asset not found' });
-    }
-    
-    if (ownershipResult.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-    
-    await archiveRow(req, 'work_assets', assetId);
-    
-    res.json({ message: 'Work asset deleted successfully' });
-  } catch (error) {
-    console.error('Work asset deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/work-asset/:assetId', (req, res) =>
+  deletePlanRow(req, res, 'work_assets', req.params.assetId, 'Work asset'));
 
 const plannedLoanFields = (body) => ({
   lender: body.lender ?? body.prov ?? null,
@@ -2207,7 +1928,7 @@ const plannedLoanFields = (body) => ({
 });
 
 router.post('/planned-loan', (req, res) => writeLegacyPlan(req, res, async db => {
-  const profileId = await loanProfileId(db, req);
+  const profileId = await ownedProfileId(db, req);
   const row = plannedLoanFields(req.body);
   const result = await db.query(
     `INSERT INTO planned_loan
@@ -2238,7 +1959,7 @@ router.get('/planned-loans/:userId', async (req, res) => {
     });
     res.json({ plannedLoans });
   } catch (error) {
-    console.error('Planned loans fetch error:', error);
+    console.error('Planned loans fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2270,7 +1991,7 @@ router.put('/planned-loan/:loanId', async (req, res) => {
       return { plannedLoan: result.rows[0] };
     });
   } catch (error) {
-    console.error('Planned loan update error:', error);
+    console.error('Planned loan update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2308,6 +2029,10 @@ router.post('/insurance', [
   body('notes').optional({ checkFalsy: true }).trim()
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
+    }
     const policy_type = String(req.body.policy_type || '').trim() || 'Term life';
     const cover = req.body.cover != null && req.body.cover !== '' ? parseFloat(req.body.cover) : 0;
     const premium = req.body.premium != null && req.body.premium !== '' ? parseFloat(req.body.premium) : 0;
@@ -2350,8 +2075,8 @@ router.post('/insurance', [
 
         // Check if expense already exists for this insurance
         const existingExpense = await pool.query(
-          'SELECT id FROM financial_expense WHERE insurance_id = $1',
-          [insuranceId]
+          'SELECT id FROM financial_expense WHERE insurance_id = $1 AND user_id = $2',
+          [insuranceId, req.user.id]
         );
 
         if (existingExpense.rows.length === 0) {
@@ -2372,20 +2097,16 @@ router.post('/insurance', [
               'Premium'
             ]
           );
-          console.log(`✅ Created expense for insurance ${insuranceId}: ${monthlyPremium}/month`);
-        } else {
-          console.log(`⚠️ Could not create expense for insurance ${insuranceId}: profileId is null`);
         }
       } catch (expenseError) {
-        console.error(`❌ Error creating expense for insurance ${insuranceId}:`, expenseError);
-        console.error('Error details:', expenseError.message, expenseError.stack);
+        console.error('Insurance expense sync failed', dbErrorCode(expenseError));
         // Don't fail insurance creation if expense creation fails
       }
     }
 
     res.status(201).json({ insurance: result.rows[0] });
   } catch (error) {
-    console.error('Insurance creation error:', error);
+    console.error('Insurance creation error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2405,7 +2126,7 @@ router.get('/insurance/:userId', async (req, res) => {
 
     res.json({ insurance: result.rows });
   } catch (error) {
-    console.error('Insurance fetch error:', error);
+    console.error('Insurance fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2422,21 +2143,11 @@ router.put('/insurance/:insuranceId', [
   body('notes').optional({ checkFalsy: true }).trim()
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
+    }
     const { insuranceId } = req.params;
-
-    // Check ownership
-    const insuranceCheck = await pool.query(
-      'SELECT user_id FROM financial_insurance WHERE id = $1',
-      [insuranceId]
-    );
-
-    if (insuranceCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Insurance not found' });
-    }
-
-    if (insuranceCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
 
     const next = { ...req.body };
     if (next.frequency != null && next.frequency !== '') next.frequency = normalizeInsuranceFrequency(next.frequency);
@@ -2460,10 +2171,11 @@ router.put('/insurance/:insuranceId', [
       return res.status(400).json({ error: 'No fields to update' });
     }
 
-    const query = `UPDATE financial_insurance SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING *`;
-    values.push(insuranceId);
+    const query = `UPDATE financial_insurance SET ${updates.join(', ')} WHERE id = $${paramCount} AND user_id = $${paramCount + 1} RETURNING *`;
+    values.push(insuranceId, req.user.id);
 
     const result = await pool.query(query, values);
+    if (!result.rows.length) return res.status(404).json({ error: 'Insurance not found' });
     const updatedInsurance = result.rows[0];
 
     // Update or create expense entry for premium (similar to loan EMI)
@@ -2478,8 +2190,8 @@ router.put('/insurance/:insuranceId', [
 
         // Check if expense exists for this insurance
         const existingExpense = await pool.query(
-          'SELECT id FROM financial_expense WHERE insurance_id = $1',
-          [insuranceId]
+          'SELECT id FROM financial_expense WHERE insurance_id = $1 AND user_id = $2',
+          [insuranceId, req.user.id]
         );
 
         if (existingExpense.rows.length > 0) {
@@ -2487,15 +2199,15 @@ router.put('/insurance/:insuranceId', [
           await pool.query(
             `UPDATE financial_expense 
              SET amount = $1, expiry = $2, description = $3, updated_at = NOW() 
-             WHERE insurance_id = $4`,
+             WHERE insurance_id = $4 AND user_id = $5`,
             [
               monthlyPremium,
               end_date || null,
               `Insurance Premium - ${policy_type || 'Insurance'}`,
-              insuranceId
+              insuranceId,
+              req.user.id
             ]
           );
-          console.log(`✅ Updated expense for insurance ${insuranceId}`);
         } else {
           // Create new expense
           const profileResult = await pool.query(
@@ -2521,55 +2233,26 @@ router.put('/insurance/:insuranceId', [
                 'Premium'
               ]
             );
-            console.log(`✅ Created expense for insurance ${insuranceId}: ${monthlyPremium}/month`);
-          } else {
-            console.log(`⚠️ Could not create expense for insurance ${insuranceId}: profileId is null`);
           }
         }
       } else if (premium === 0 || premium === null) {
         // If premium is removed, delete the expense
-        const deleteResult = await pool.query('DELETE FROM financial_expense WHERE insurance_id = $1', [insuranceId]);
-        console.log(`✅ Deleted ${deleteResult.rowCount} expense(s) for insurance ${insuranceId} (premium removed)`);
+        await pool.query('DELETE FROM financial_expense WHERE insurance_id = $1 AND user_id = $2', [insuranceId, req.user.id]);
       }
     } catch (expenseError) {
-      console.error(`❌ Error handling expense for insurance ${insuranceId} update:`, expenseError);
-      console.error('Error details:', expenseError.message, expenseError.stack);
+      console.error('Insurance expense sync failed', dbErrorCode(expenseError));
       // Don't fail the insurance update if expense handling fails
     }
 
     res.json({ insurance: updatedInsurance });
   } catch (error) {
-    console.error('Insurance update error:', error);
+    console.error('Insurance update error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-router.delete('/insurance/:insuranceId', async (req, res) => {
-  try {
-    const { insuranceId } = req.params;
-
-    // Check ownership
-    const insuranceCheck = await pool.query(
-      'SELECT user_id FROM financial_insurance WHERE id = $1',
-      [insuranceId]
-    );
-
-    if (insuranceCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Insurance not found' });
-    }
-
-    if (insuranceCheck.rows[0].user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    // Soft delete: the policy and its linked premium expense(s) are archived together, then removed
-    await archiveRow(req, 'financial_insurance', insuranceId);
-    res.json({ message: 'Insurance deleted successfully' });
-  } catch (error) {
-    console.error('Insurance deletion error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/insurance/:insuranceId', (req, res) =>
+  deletePlanRow(req, res, 'financial_insurance', req.params.insuranceId, 'Insurance'));
 
 // Insurance routes (plural - for compatibility)
 router.post('/insurances', (req, res, next) => {
@@ -2614,7 +2297,7 @@ router.get('/expense-categories/:userId', async (req, res) => {
 
     res.json({ categories: result.rows });
   } catch (error) {
-    console.error('Expense categories fetch error:', error);
+    console.error('Expense categories fetch error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2628,7 +2311,7 @@ router.post('/expense-category', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { category, subcategory, display_order = 0 } = req.body;
@@ -2651,7 +2334,7 @@ router.post('/expense-category', [
 
     res.status(201).json({ category: result.rows[0] });
   } catch (error) {
-    console.error('Expense category creation error:', error);
+    console.error('Expense category creation error:', dbErrorCode(error));
     if (error.code === '23505') { // Unique constraint violation
       res.status(400).json({ error: 'This category/subcategory combination already exists' });
     } else {
@@ -2664,31 +2347,13 @@ router.post('/expense-category', [
 router.delete('/expense-category/:categoryId', async (req, res) => {
   try {
     const { categoryId } = req.params;
-    const userId = req.user.id;
-
-    // Check ownership - only allow deletion of user-specific categories (user_id > 0)
-    const categoryCheck = await pool.query(
-      'SELECT id, user_id FROM expense_categories WHERE id = $1',
-      [categoryId]
-    );
-
-    if (categoryCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
-    }
-
-    if (categoryCheck.rows[0].user_id === 0) {
-      return res.status(403).json({ error: 'Cannot delete global categories' });
-    }
-
-    if (categoryCheck.rows[0].user_id !== userId) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    await pool.query('DELETE FROM expense_categories WHERE id = $1', [categoryId]);
+    const result = await pool.query(
+      'DELETE FROM expense_categories WHERE id = $1 AND user_id = $2 RETURNING id', [categoryId, req.user.id]);
+    if (!result.rows.length) return res.status(404).json({ error: 'Category not found' });
 
     res.json({ message: 'Category deleted successfully' });
   } catch (error) {
-    console.error('Expense category deletion error:', error);
+    console.error('Expense category deletion error:', dbErrorCode(error));
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -2720,19 +2385,15 @@ router.get('/expense-tags/:userId', async (req, res) => {
     };
 
     result.rows.forEach(tag => {
-      if (groupedTags[tag.tag_label]) {
+      if (Object.hasOwn(groupedTags, tag.tag_label)) {
         groupedTags[tag.tag_label].push(tag);
       }
     });
 
     res.json({ tags: groupedTags });
   } catch (error) {
-    console.error('Expense tags fetch error:', error);
-    if (error.code === '42P01') { // Table does not exist
-      res.status(500).json({ error: 'Expense tags table does not exist. Please run migration script.' });
-    } else {
-      res.status(500).json({ error: 'Internal server error', details: error.message });
-    }
+    console.error('Expense tags fetch error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -2745,7 +2406,7 @@ router.post('/expense-tag', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return res.status(400).json({ error: 'Validation failed', details: fieldErrors(errors) });
     }
 
     const { tag_label, tag_name, display_order = 0 } = req.body;
@@ -2768,13 +2429,11 @@ router.post('/expense-tag', [
 
     res.status(201).json({ tag: result.rows[0] });
   } catch (error) {
-    console.error('Expense tag creation error:', error);
+    console.error('Expense tag creation error:', dbErrorCode(error));
     if (error.code === '23505') { // Unique constraint violation
       res.status(400).json({ error: 'This tag already exists' });
-    } else if (error.code === '42P01') { // Table does not exist
-      res.status(500).json({ error: 'Expense tags table does not exist. Please run migration script.' });
     } else {
-      res.status(500).json({ error: 'Internal server error', details: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   }
 });
@@ -2783,28 +2442,14 @@ router.post('/expense-tag', [
 router.delete('/expense-tag/:tagId', async (req, res) => {
   try {
     const { tagId } = req.params;
-    const userId = req.user.id;
-
-    // Check ownership
-    const tagCheck = await pool.query(
-      'SELECT id FROM expense_tags WHERE id = $1 AND user_id = $2',
-      [tagId, userId]
-    );
-
-    if (tagCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Tag not found' });
-    }
-
-    await pool.query('DELETE FROM expense_tags WHERE id = $1', [tagId]);
+    const result = await pool.query(
+      'DELETE FROM expense_tags WHERE id = $1 AND user_id = $2 RETURNING id', [tagId, req.user.id]);
+    if (!result.rows.length) return res.status(404).json({ error: 'Tag not found' });
 
     res.json({ message: 'Tag deleted successfully' });
   } catch (error) {
-    console.error('Expense tag deletion error:', error);
-    if (error.code === '42P01') { // Table does not exist
-      res.status(500).json({ error: 'Expense tags table does not exist. Please run migration script.' });
-    } else {
-      res.status(500).json({ error: 'Internal server error', details: error.message });
-    }
+    console.error('Expense tag deletion error:', dbErrorCode(error));
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 

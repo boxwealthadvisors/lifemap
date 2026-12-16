@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import ApiService from '../services/api';
 import { useDebounce } from '../utils/debounce';
 import { toast } from 'sonner';
+import { planMessage } from '../lib/frameMessages';
 
 const AuthContext = createContext();
 
@@ -111,7 +112,6 @@ export const AuthProvider = ({ children }) => {
       const response = await ApiService.getAdminProfile();
       if (response.admin) {
         setAdmin(response.admin);
-        console.log('[AuthContext] Restored admin state from backend:', response.admin);
       }
     } catch (error) {
       console.error('[AuthContext] Failed to check admin status:', error);
@@ -340,7 +340,8 @@ export const AuthProvider = ({ children }) => {
     // The plan pages run inside an iframe whose events never reach this window;
     // the mockup bridge posts throttled "activity" (and save) messages instead.
     const onMessage = (event) => {
-      if (event?.data?.source === 'lifemap-mockup') touchActivity();
+      const frame = document.querySelector('iframe.lm-mockup-frame');
+      if (planMessage(event, frame, frame?.dataset.page)) touchActivity();
     };
     window.addEventListener('message', onMessage);
     document.addEventListener('visibilitychange', onVisibility);

@@ -6,6 +6,8 @@ import path from 'path'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(),tailwindcss()],
+  // Omit diagnostic logging of account and plan data from browser bundles.
+  esbuild: { pure: ['console.log', 'console.debug', 'console.info', 'console.table', 'console.warn', 'console.error'] },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

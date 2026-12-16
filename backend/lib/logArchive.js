@@ -1,16 +1,12 @@
+import { csvCell } from './csv.js'
 import pool from '../config/database.js'
 import { sendMail } from './mailer.js'
 import { logActivity } from './security.js'
 
 /** Keep daily CSV snapshots at least this long (covers 180 days now and 1 year from May 2027). */
-export const LOG_ARCHIVE_RETENTION_DAYS = Number(process.env.LOG_ARCHIVE_RETENTION_DAYS || 400)
-
-function csvCell(value) {
-  if (value == null) return ''
-  const s = String(value)
-  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`
-  return s
-}
+const retention = Number(process.env.LOG_ARCHIVE_RETENTION_DAYS || 400)
+if (!Number.isSafeInteger(retention) || retention < 1) throw new Error('Invalid log archive retention')
+export const LOG_ARCHIVE_RETENTION_DAYS = retention
 
 function dayBoundsUtc(dayStr) {
   const start = new Date(`${dayStr}T00:00:00.000Z`)
@@ -60,7 +56,11 @@ async function buildDayCsv(dayStr) {
 async function postWebhook(dayStr, rowCount, csv) {
   const url = process.env.LOG_ARCHIVE_WEBHOOK_URL
   if (!url) return false
-  const res = await fetch(url, {
+  const target = new URL(url)
+  if (target.protocol !== 'https:' || target.username || target.password) throw new Error('Invalid archive URL')
+  const res = await fetch(target, {
+    signal: AbortSignal.timeout(15000),
+    redirect: 'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -76,10 +76,7 @@ async function postWebhook(dayStr, rowCount, csv) {
       csv,
     }),
   })
-  if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(`LOG_ARCHIVE_WEBHOOK_URL failed (${res.status}): ${body.slice(0, 200)}`)
-  }
+  if (!res.ok) throw new Error('Archive upload failed')
   return true
 }
 
@@ -102,7 +99,7 @@ async function notifyOwners(dayStr, rowCount) {
     try {
       await sendMail({ to: recipient, subject, text, html: `<p>${text.replace(/\n/g, '<br>')}</p>` })
     } catch (error) {
-      console.warn('[log-archive] notify failed for', recipient, error.message)
+      console.warn('[log-archive] notification failed')
     }
   }
 }
@@ -145,13 +142,13 @@ export async function archiveActivityLogDay(dayStr = yesterdayUtc()) {
   try {
     webhook = await postWebhook(dayStr, rowCount, csv)
   } catch (error) {
-    console.error('[log-archive] webhook failed:', error.message)
+    console.error('[log-archive] webhook failed')
   }
 
   try {
     await notifyOwners(dayStr, rowCount)
   } catch (error) {
-    console.error('[log-archive] notify failed:', error.message)
+    console.error('[log-archive] notify failed')
   }
 
   await logActivity({
@@ -185,8 +182,8 @@ export async function runDailyLogArchive() {
     )
     return { archived, pruned }
   } catch (error) {
-    console.error('[log-archive] daily job failed:', error.message)
-    return { error: error.message }
+    console.error('[log-archive] daily job failed')
+    return { error: 'Daily archive failed' }
   }
 }
 

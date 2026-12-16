@@ -5,6 +5,7 @@ export const PASSWORD_HINT =
 // Returns a short message describing the first unmet rule, or null when the password is acceptable
 export function passwordProblem(value) {
   const p = String(value || '');
+  if (new TextEncoder().encode(p).byteLength > 72) return 'Password must be 72 UTF-8 bytes or fewer';
   if (p.length < 8) return 'Use at least 8 characters';
   if (!/[a-z]/.test(p)) return 'Add a lowercase letter';
   if (!/[A-Z]/.test(p)) return 'Add an uppercase letter';

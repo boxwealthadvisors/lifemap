@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { LifemapGate } from '../components/LifemapChrome';
@@ -6,11 +6,18 @@ import ApiService from '../services/api';
 import { passwordProblem, PASSWORD_HINT } from '../lib/password';
 
 // Handles both "reset my password" (/reset-password) and the first-time
-// "set your password" invite link (/set-password). Both use ?token=...
+// "set your password" invite link (/set-password). Accept existing query links
+// during rollout. New links use a fragment, which stays out of request logs.
 export default function ResetPasswordPage({ invite }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const token = useMemo(() => new URLSearchParams(location.search).get('token') || '', [location.search]);
+  const [token] = useState(() => new URLSearchParams(location.hash.slice(1)).get('token')
+    || new URLSearchParams(location.search).get('token') || '');
+  useEffect(() => {
+    if (token && (location.hash || location.search)) {
+      navigate(location.pathname, { replace: true });
+    }
+  }, [token, location, navigate]);
   const isInvite = invite ?? location.pathname.startsWith('/set-password');
 
   const [password, setPassword] = useState('');

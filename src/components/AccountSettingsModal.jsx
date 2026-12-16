@@ -251,8 +251,7 @@ export function AccountSettingsModal({ role, admin, onClose, onSaved }) {
         ? await ApiService.updateSuperAdminProfile(payload)
         : await ApiService.updateAdminProfile(payload);
       if (response.reauthRequired) {
-        // Every session is revoked after a password change
-        toast.success('Password changed. Please sign in again.');
+        toast.success('Account updated. Please sign in again.');
         await adminLogout();
         window.location.assign('/?signin=1');
         return;

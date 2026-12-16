@@ -2,6 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { existsSync } from 'fs';
+import { frontendHeaders } from './frontendSecurity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -23,25 +24,29 @@ if (!existsSync(distPath)) {
   process.exit(1);
 }
 
-// Serve static files
+const indexPath = join(distPath, 'index.html');
+const headersFor = frontendHeaders(distPath, process.env.VITE_API_URL);
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.set(headersFor(indexPath));
+  next();
+});
+
+// Select the calculator policy by the actual file being served.
 app.use(express.static(distPath, {
-  index: false // Don't serve index.html automatically for root
+  index: false,
+  setHeaders: (res, file) => res.set(headersFor(file)),
 }));
 
 // Handle React Router - serve index.html for ALL routes (including root)
 // This must be last, after static file serving
-app.get('*', (req, res) => {
-  const indexPath = join(distPath, 'index.html');
-  console.log(`[Router] ${req.method} ${req.path} -> serving index.html`);
+app.get(/.*/, (_req, res) => {
+  res.sendFile(indexPath);
+});
 
-  res.sendFile(indexPath, (err) => {
-    if (err) {
-      console.error(`[Router] Error serving index.html for ${req.path}:`, err);
-      res.status(500).send('Error loading page');
-    } else {
-      console.log(`[Router] ✅ Successfully served index.html for ${req.path}`);
-    }
-  });
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  res.status(err.status === 400 ? 400 : 500).type('text').send('Unable to load this page');
 });
 
 app.listen(PORT, () => {

@@ -125,7 +125,7 @@ export default function GoalsPage() {
                 newSet.delete(rowIndex);
                 return newSet;
               });
-            }).catch(error => console.error('Error updating goal:', error));
+            }).catch(() => { console.error('Error updating goal'); });
           }
         } else if (row.description && row.amount && row.id.toString().startsWith('temp_')) {
           // Create new row - only for temp rows with both description and amount
@@ -145,7 +145,7 @@ export default function GoalsPage() {
               newSet.delete(rowIndex);
               return newSet;
             });
-          }).catch(error => console.error('Error creating goal:', error));
+          }).catch(() => { console.error('Error creating goal'); });
         }
       }, 1000); // 1 second debounce
     } catch (error) {

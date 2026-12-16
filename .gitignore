@@ -10,3 +10,11 @@ dist/
 passwords.csv
 **/passwords.csv
 backend/clients/
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+__pycache__/
+.venv/

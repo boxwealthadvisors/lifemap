@@ -27,7 +27,7 @@ export async function notifyEmail(to, subject, text) {
     await sendMail({ to, subject, text, html })
     return true
   } catch (error) {
-    console.error('[notify] email failed:', subject, error.message)
+    console.error('[notify] email failed')
     return false
   }
 }

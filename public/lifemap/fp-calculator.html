@@ -867,6 +867,8 @@ footer a{color:#c3d3ea; text-decoration:none} footer a:hover{color:#fff}
 </footer>
 
 <script>
+// Escape plan labels at their HTML and quoted SVG attribute boundaries.
+const esc = s => String(s??"").replace(/[&<>"]/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[m]));
 /* ========================= STATE ========================= */
 const S = {
   age:32, salary:900000, gSal:8, workTill:60, finAssets:3000000, personalAssets:2000000,
@@ -1288,7 +1290,7 @@ function wireHover(){
        <div class="row"><span>Income</span><b>${fmt(p.sal)}</b></div>
        <div class="row"><span>Expenses</span><b>${fmt(p.exp)}</b></div>
        ${p.emi > 0 ? `<div class="row"><span>EMI</span><b>${fmt(p.emi)}</b></div>` : ""}
-       ${p.goal > 0 ? `<div class="row"><span>${p.names.join(", ")}</span><b style="color:var(--amber)">${fmt(p.goal)}</b></div>` : ""}`;
+       ${p.goal > 0 ? `<div class="row"><span>${esc(p.names.join(", "))}</span><b style="color:var(--amber)">${fmt(p.goal)}</b></div>` : ""}`;
 
     /* Follow the upper of the two hovered points without moving the graph.
        The popup may extend upward over the chart heading area, preserving the
@@ -1416,7 +1418,7 @@ function drawRings(svgId, legId, tipId, groups, opts){
         if(ksp <= 0) return;
         const kgap = Math.min(0.012, ksp*0.14);
         s += `<path class="wedge" tabindex="0" role="img" fill="${kid.c}"`
-           + ` aria-label="${kid.n}: ${full(kid.v)}, ${(kid.v/total*100).toFixed(1)} percent"`
+           + ` aria-label="${esc(kid.n)}: ${full(kid.v)}, ${(kid.v/total*100).toFixed(1)} percent"`
            + ` d="${wedgePath(k0+kgap, k0+ksp, RO_OUT, RO_IN)}"${EDGE}></path>`;
         meta.push({seg:kid, mid:k0+ksp/2, tipR:(RO_OUT+RO_IN)/2, share:kid.v/total, parent:grp});
         k0 += ksp;
@@ -1435,9 +1437,9 @@ function drawRings(svgId, legId, tipId, groups, opts){
       tip.style.top  = ((CY+Math.sin(m.mid)*m.tipR)/220*100)+"%";
       const within = m.parent && m.parent.v > 0
         ? `<br>${(m.seg.v/m.parent.v*100).toFixed(0)}% of ${m.parent.n.toLowerCase()}` : "";
-      tip.innerHTML = `<div class="n"><i style="background:${m.seg.c}"></i>${m.seg.n}</div>
+      tip.innerHTML = `<div class="n"><i style="background:${m.seg.c}"></i>${esc(m.seg.n)}</div>
                        <div class="a">${full(m.seg.v)}</div>
-                       <div class="d">${(m.share*100).toFixed(1)}% of the chart${within}<br>${m.seg.d}</div>`;
+                       <div class="d">${(m.share*100).toFixed(1)}% of the chart${within}<br>${esc(m.seg.d)}</div>`;
     };
     const hide = () => { el.removeAttribute("transform"); tip.classList.remove("on"); };
     el.addEventListener("mouseenter",show); el.addEventListener("mouseleave",hide);
@@ -1469,7 +1471,7 @@ function drawRings(svgId, legId, tipId, groups, opts){
       const i = n++;
       const li = document.createElement("div"); li.className = "li";
       li.innerHTML = `<span class="sw" style="background:${kid.c}"></span>
-                      <span class="nm">${kid.n}</span>
+                      <span class="nm">${esc(kid.n)}</span>
                       <span class="vl">${fmt(kid.v)}</span>
                       <span class="pc">${(kid.v/total*100).toFixed(0)}%</span>`;
       if(handlers[i]){ li.addEventListener("mouseenter",handlers[i].show); li.addEventListener("mouseleave",handlers[i].hide); }
@@ -1605,7 +1607,7 @@ function renderRows(key){
     const div = document.createElement("div");
     div.className = "row";
     div.innerHTML = d.cols.map(([k]) =>
-        `<input class="inp" type="text" value="${r[k]!==undefined&&r[k]!==null?r[k]:""}" readonly>`).join("");
+        `<input class="inp" type="text" value="${esc(r[k])}" readonly>`).join("");
     box.appendChild(div);
   });
 }
@@ -1619,12 +1621,12 @@ function renderFamily(){
     const div = document.createElement("div");
     div.className = "row";
     div.innerHTML =
-      `<input class="inp" data-k="n" placeholder="Name" value="${r.n||""}">
+      `<input class="inp" data-k="n" placeholder="Name" value="${esc(r.n)}">
        <select class="inp" data-k="rel">${rels.map(v => `<option${(r.rel||"Spouse")===v?" selected":""}>${v}</option>`).join("")}</select>
-       <input class="inp" data-k="age" type="text" inputmode="numeric" value="${r.age||""}" placeholder="Age">
-       <input class="inp" data-k="income" type="text" inputmode="decimal" value="${r.income||0}">
-       <input class="inp" data-k="g" type="text" inputmode="decimal" value="${r.g!=null?r.g:S.gSal}">
-       <input class="inp" data-k="workTill" type="text" inputmode="numeric" value="${r.workTill||S.workTill}">
+       <input class="inp" data-k="age" type="text" inputmode="numeric" value="${esc(r.age||"")}" placeholder="Age">
+       <input class="inp" data-k="income" type="text" inputmode="decimal" value="${esc(r.income||0)}">
+       <input class="inp" data-k="g" type="text" inputmode="decimal" value="${esc(r.g??S.gSal)}">
+       <input class="inp" data-k="workTill" type="text" inputmode="numeric" value="${esc(r.workTill||S.workTill)}">
        <span class="rowbtns"><button class="rb del" type="button">Remove</button></span>`;
     div.querySelectorAll("input,select").forEach(inp => {
       const apply = e => {
@@ -1964,9 +1966,7 @@ function refresh(){
   if(guestLoans){
     let pending = guestLoans.total;
     guestLoans.items.forEach(({name,amount},i) => {
-      // drawRings builds both text and quoted SVG attributes from each name.
-      const label = name.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-      oweItems.push({n:label, v:amount/100, c:pick(PAL_DEBT,i), d:"Outstanding principal."});
+      oweItems.push({n:name, v:amount/100, c:pick(PAL_DEBT,i), d:"Outstanding principal."});
       pending -= amount;
     });
     if(pending) oweItems.push({n:"Others (pending details)", v:pending/100,
@@ -2221,7 +2221,7 @@ refresh();
   };
 
   function post(type, payload){
-    try { parent.postMessage({ source:"lifemap-mockup", type:type, page:PAGE, payload:payload||null }, "*"); }
+    try { parent.postMessage({ source:"lifemap-mockup", type:type, page:PAGE, payload:payload||null }, location.origin); }
     catch (e) {}
   }
 
@@ -2273,7 +2273,7 @@ refresh();
       if (PAGE === "goals") return { ROWS: ROWS.slice(), AGE: AGE, RET: RET, BASIS: BASIS, ASSETS: (typeof ASSETS !== "undefined" ? ASSETS.slice() : []), INCOMES: (typeof INCOMES !== "undefined" ? INCOMES.slice() : []) };
       if (PAGE === "loans") return { ROWS: ROWS.slice(), PLAN: PLAN.slice(), VIEW: VIEW };
       if (PAGE === "expenses") return { ROWS: ROWS.slice(), AGE: AGE, LIFE: LIFE, GINF: GINF, BASIS: BASIS, MODE: MODE, SOURCES: LM_SOURCES.slice() };
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error("LifeMap calculator unavailable"); }
     return {};
   }
 
@@ -2405,7 +2405,7 @@ refresh();
         if (st.SOURCES) setSources(st.SOURCES);
       }
     } catch (err) {
-      console.error("LifeMap setState failed", err);
+      console.error("LifeMap setState failed");
     }
   }
 
@@ -2423,9 +2423,12 @@ refresh();
         }
       });
     }
-    list.innerHTML = (names || []).map(function(n){
-      return "<option value=\"" + String(n).replace(/"/g, "&quot;") + "\"></option>";
-    }).join("");
+    list.replaceChildren();
+    (names || []).forEach(function(n){
+      var option = document.createElement("option");
+      option.value = String(n);
+      list.appendChild(option);
+    });
   }
 
   function ensureAcctCss(){
@@ -2530,7 +2533,11 @@ refresh();
         }
       }
       link.setAttribute("href", "#account");
-      link.innerHTML = String(label).replace(/</g, "&lt;") + ' <span aria-hidden="true">▾</span>';
+      link.textContent = String(label) + " ";
+      var caret = document.createElement("span");
+      caret.setAttribute("aria-hidden", "true");
+      caret.textContent = "▾";
+      link.appendChild(caret);
       // Do not reset theme here — parent / localStorage owns it. Only refresh the label.
       var btn = document.querySelector('.lm-acct-menu [data-act="theme"]');
       if (btn) btn.textContent = readStoredTheme() === "dark" ? "Light mode" : "Dark mode";

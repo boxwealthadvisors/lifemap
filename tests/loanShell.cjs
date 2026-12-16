@@ -5,12 +5,13 @@ const { chromium } = require('playwright')
 const { existsSync } = require('node:fs')
 const { resolve, sep } = require('node:path')
 const assert = require('node:assert/strict')
+const { frontendHeaders } = require('../frontendSecurity.js')
 
 const dist = resolve(__dirname,'..','dist')
 const origin = 'http://127.0.0.1:4318'
 const profile = { id:1, user_id:1, age:38, current_annual_gross_income:1200000, work_tenure_years:22,
   total_loan_outstanding_value:100000, lifespan_years:83 }
-const name = 'Demo car repayment'
+const name = 'Demo car "repayment" & <balance>'
 const context = { today:'2026-12-13', age:38, retirementAge:60, annualIncome:1200000, annualExpenses:400000,
   assetsValue:800000, liquidAssets:200000, assets:[], goals:[], insurance:[], expenses:[], workAssets:[] }
 const loan = { id:'c-1', version:1, name, type:'New car loan', borrower:'Test Person', lender:'Local test',
@@ -31,10 +32,11 @@ const fixture = {
     preferences:{views:[priorView],preferred:priorView.label}},
   '/api/loan-workspace/loans/c-1':loan,
 }
-const routes = ['/', '/assets', '/work-assets', '/goals', '/expenses', '/insurance', '/loans']
+const routes = ['/', '/assets', '/work-assets', '/goals', '/expenses', '/insurance', '/loans', '/reset-password', '/set-password']
 
 async function main() {
   assert.ok(existsSync(resolve(dist,'index.html')), 'Run the Vite build first')
+  const headersFor = frontendHeaders(dist, origin + '/api')
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']})
   const errors = []
@@ -67,10 +69,15 @@ async function main() {
       }
       const file = resolve(dist,routes.includes(path) ? 'index.html' : path.slice(1))
       if (!file.startsWith(dist+sep) || !existsSync(file)) return route.fulfill({status:404,body:''})
-      return route.fulfill({path:file})
+      return route.fulfill({path:file,headers:headersFor(file)})
     })
     const p = await ctx.newPage()
     p.on('pageerror',e=>errors.push(e.message))
+    p.on('console',msg=>{
+      if (/Content Security Policy|ChartContext sees|Store:|AuthContext/.test(msg.text())) {
+        errors.push('Browser security or diagnostic warning: '+msg.text().slice(0,100))
+      }
+    })
     p.setDefaultTimeout(5000)
     const goto = async path => {
       await p.goto(origin+path)
@@ -82,6 +89,14 @@ async function main() {
       await heading.waitFor()
       if (!await heading.evaluate(s=>s.parentElement.open)) await heading.click()
     }
+    for (const path of ['/reset-password', '/set-password']) {
+      for (const separator of ['#','?']) {
+        await goto(path+separator+'token=synthetic')
+        await p.waitForURL(origin+path)
+        await p.locator('#rp-password').waitFor()
+      }
+    }
+    console.log('Reset and invitation links open and clear URL tokens')
     await goto('/')
     await openLoans()
     const total = guest.locator('#loan-total')
@@ -90,13 +105,15 @@ async function main() {
     await total.press('Enter')
     assert.equal(await total.inputValue(),'12,50,000')
     assert.match(await guest.locator('#loan-pending').textContent(),/12,50,000/)
-    await guest.locator('#loan-name').fill('My loan')
+    const label = 'My "loan" & <balance>'
+    await guest.locator('#loan-name').fill(label)
     const principal = guest.locator('#loan-principal')
     await principal.fill('250000')
     assert.equal(await principal.inputValue(),'2,50,000')
     assert.match(await guest.locator('#loan-principal-words').textContent(),/lakh/i)
     await principal.press('Enter')
     assert.match(await guest.locator('#loan-pending').textContent(),/10,00,000/)
+    assert.ok((await guest.locator('#leg-nw').textContent()).includes(label))
     assert.deepEqual(apiCalls,[])
     console.log('Guest estimate and balancing row passed')
     await goto('/loans')
@@ -110,6 +127,7 @@ async function main() {
     assert.equal(await guest.locator('#guest-loans').count(),0)
     await guest.locator('#account-loans').waitFor()
     assert.ok((await guest.locator('#rows-loans input').evaluateAll(nodes=>nodes.map(n=>n.value))).includes(name))
+    assert.ok((await guest.locator('#leg-nw').textContent()).includes(name))
     await guest.getByText('Open Loans to add or edit',{exact:true}).click()
     await p.waitForURL(origin+'/loans')
     const workspace = p.locator('.lm-loans')

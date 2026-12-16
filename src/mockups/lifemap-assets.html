@@ -1572,7 +1572,7 @@ $("btn-csv").addEventListener("click", () => {
 function persistImportedRows(){
   try {
     if (window.__LIFEMAP__ && typeof window.__LIFEMAP__.getState === "function") {
-      parent.postMessage({ source:"lifemap-mockup", type:"row-save", page:"assets", payload: window.__LIFEMAP__.getState() }, "*");
+      parent.postMessage({ source:"lifemap-mockup", type:"row-save", page:"assets", payload: window.__LIFEMAP__.getState() }, location.origin);
     }
   } catch (err) {}
 }

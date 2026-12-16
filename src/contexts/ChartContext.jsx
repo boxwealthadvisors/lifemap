@@ -18,12 +18,6 @@ export const ChartProvider = ({ children }) => {
   // 👉 single source of truth from the store
   const chartData = useLifeSheetStore(s => s.chartData, shallow)
 
-  // Debug: Log when chartData changes (ChatGPT's verification)
-  React.useEffect(() => {
-    console.log('ChartContext sees chartData length:', chartData?.length)
-    console.log('ChartContext sees chartData sample:', chartData?.slice(0, 3))
-  }, [chartData])
-
   const toggleChart = () => {
     setIsChartVisible(prev => !prev)
   }
