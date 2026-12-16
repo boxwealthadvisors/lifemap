@@ -1,7 +1,8 @@
 // Keep the previous shell's exact module graph available for already-open tabs.
 // This is a one-release bridge. Only files pinned by hash are eligible, never HTML.
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { gunzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
@@ -19,24 +20,26 @@ const previous = {
   "Analytics-DnEGTyFT.js": "cce8e132d3c4631b8cc4d6bee1363be8fe3c0ec4414d1e7dec5dc892e9644f7c"
 }
 
-export async function preserveOpenTabs(directory, request = fetch) {
-  const verified = await Promise.all(Object.entries(previous).map(async ([file, expected]) => {
-    const url = 'https://lifemap.finance/assets/' + file
-    const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
-    if (!response.ok) throw new Error('Prior release asset unavailable: ' + file)
-    const body = Buffer.from(await response.arrayBuffer())
+export async function preserveOpenTabs(directory) {
+  // The archive contains only public Vite output. The old site no longer has to be online.
+  const archive = await readFile(new URL('./open-tabs-a1e30b6.json.gz', import.meta.url))
+  const contents = JSON.parse(gunzipSync(archive, { maxOutputLength: 3_000_000 }).toString('utf8'))
+  const verified = Object.entries(previous).map(([file, expected]) => {
+    const body = Buffer.from(contents[file], 'utf8')
     if (createHash('sha256').update(body).digest('hex') !== expected) {
       throw new Error('Prior release asset digest mismatch: ' + file)
     }
     return [file, body]
-  }))
+  })
   await mkdir(directory, { recursive: true })
   await Promise.all(verified.map(([file, data]) => writeFile(join(directory, file), data)))
   console.log('[release] verified prior modules:', verified.length)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url) &&
-    process.env.RENDER === 'true' && process.env.RENDER_SERVICE_NAME === 'lifemaps-frontend' &&
-    Date.now() < bridgeEnd) {
-  await preserveOpenTabs(fileURLToPath(new URL('../dist/.prior/', import.meta.url)))
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (Date.now() < bridgeEnd) {
+    await preserveOpenTabs(fileURLToPath(new URL('../dist/.prior/', import.meta.url)))
+  } else {
+    console.log('[release] prior module window ended')
+  }
 }
