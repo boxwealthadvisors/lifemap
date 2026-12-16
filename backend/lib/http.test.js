@@ -11,8 +11,8 @@ import { passwordProblem } from '../../src/lib/password.js'
 
 const prod = { NODE_ENV: 'production', RENDER: 'true', CORS_ORIGIN: 'https://lifemap.finance, https://www.lifemap.finance/' }
 
-async function serve(t, env = prod) {
-  const app = createApi(env)
+async function serve(t, env = prod, db) {
+  const app = createApi(env, db)
   app.get('/api/fixture', (req, res) => res.json({ ok: true, ip: req.ip }))
   app.post('/api/fixture', (req, res) => res.json(req.body))
   app.get('/api/failure', () => { throw new Error('private-fixture') })
@@ -50,6 +50,36 @@ test('Postgres verifies remote hosts and confines the self-signed exception to R
     env.DATABASE_URL + '&sslmode=no-verify', env.DATABASE_URL + '&host=local', 'postgres://test:secret@127.0.0.1/test']) {
     assert.throws(() => databaseConfig({ ...prod, DATABASE_URL }), e => !e.message.includes('private-fixture'))
   }
+})
+
+test('private routing binds the same Render database and cannot redirect credentials', () => {
+  const env = { ...prod, LIFEMAP_PRIVATE_DB_HOST: 'dpg-example-a' }
+  const config = host => databaseConfig({ ...env, DATABASE_URL: 'postgres://test:example@' + host + '/fixture' })
+  for (const host of ['dpg-example-a', 'dpg-example-a.oregon-postgres.render.com']) {
+    const db = config(host)
+    assert.equal(db.host, 'dpg-example-a')
+    assert.equal(db.database, 'fixture')
+    assert.equal(db.application_name, 'lifemap-api-private')
+    assert.equal(db.ssl.minVersion, 'TLSv1.2')
+  }
+  for (const host of ['dpg-other-a', 'db.example.org', 'dpg-example-a:9100', 'dpg-example-a.oregon-postgres.render.com.example.org']) {
+    assert.throws(() => config(host), /binding/)
+  }
+})
+
+test('readiness checks connectivity without exposing errors, reading records or writing', async t => {
+  const calls = []
+  const request = await serve(t, prod, {
+    async query({ text }) {
+      calls.push(text)
+      if (calls.length === 1) throw new Error('private-fixture')
+    },
+  })
+  const failed = await request('/health')
+  assert.equal(failed.status, 503)
+  assert.deepEqual(await failed.json(), { status: 'Unavailable' })
+  for (let i = 0; i < 2; i++) assert.equal((await request('/health')).status, 200)
+  assert.deepEqual(calls, ['SELECT 1', 'SELECT 1'])
 })
 
 test('schema preflight reads definitions only and propagates missing prerequisites', async () => {

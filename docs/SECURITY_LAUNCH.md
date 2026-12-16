@@ -1,6 +1,6 @@
 # LifeMap.finance commercial launch security review
 
-**16 December 2026 · Hold commercial launch pending production verification**
+**16 December 2026 · Pre-deployment assessment · Hold commercial launch pending verification**
 
 The local candidate is on `codex/launch-security`, based on GitHub main `a1e30b6`. Both Render web services reported that revision live on 16 December. The review made no production changes, sent no emails and accessed no customer records. It checked configuration names, database metadata, transport and local behavior with synthetic data. These checks provide no formal certification, full penetration test or breach assessment.
 
@@ -42,16 +42,22 @@ The broad network rule does not imply anonymous access or an intrusion. The live
 1. **Prepare recovery.** Record both current deployment revisions, confirm a fresh protected backup and a tested restore point, and confirm the rollback owner. Preserve the loan feature flags and leave `LOANS_MIGRATE_COMMIT=off`. There is no new database migration for this candidate. Use the least-privileged application role that passes staging. Keep DDL privileges with migrations. Production boot now checks schema prerequisites instead of applying legacy schema patches.
 2. **Check configuration privately.** Verify `NODE_ENV=production`, the internal `DATABASE_URL`, sufficient random signing key material (at least 32 bytes), valid email delivery, the exact public HTTPS `APP_BASE_URL` and the smallest valid `CORS_ORIGIN` allowlist. Confirm TLS and origin checks on a disposable staging deployment. No staging environment should share live data, keys or email recipients.
 3. **Protect authenticators.** The service variable list has no dedicated `TOTP_ENC_KEY`. Check for any inherited configuration privately. Existing staff authenticator records may derive encryption from `JWT_SECRET`. Never replace either key blindly. Back up the old key securely, rehearse re-encryption and verify enrollment and recovery before rotating. A fresh environment should use distinct high-entropy keys.
-4. **Control deployment.** Both services reported automatic deploys from main. Use an approved, ordered rollout. The candidate is local. Do not synchronize the new-environment `render.yaml` over existing resources. The template uses an internal-only database, requires separate schema provisioning, and leaves external classification off. Its defaults do not change the current services.
+4. **Control deployment.** Both services reported automatic deploys from main. Use an approved, ordered rollout. Do not synchronize the new-environment `render.yaml` over existing resources. The template uses an internal-only database, requires separate schema provisioning, and leaves external classification off. Its defaults do not change the current services.
 5. **Frontend first.** Use an identical HTTPS `VITE_API_URL` at build and runtime. Verify the custom domain, the six calculator pages, old and new invitation and reset links, and signed-in plan navigation. Use synthetic accounts and a controlled test mailbox. Wait for a verified deployment before changing the API.
 6. **Backend second.** Give users time to save before release. Old sessions and pending codes will require a fresh sign-in. Test signup, sign-in, staff verification, expiry, password reset, revocation, advisor assignment, plan saves and export permissions. Confirm client separation and check that no sensitive values appear in logs. Complete the network restriction and reconnect checks before go-live.
 7. **Observe and recover.** Watch failed logins, lockouts, mail errors, authorization failures, 429s, 5xx responses, failed saves and archive failures. If the API fails, restore the prior API revision while retaining the compatible frontend. Preserve data and security settings, stop new sign-ins if needed, revoke outstanding sessions during a controlled rollback and issue new codes. Older backend code may accept unexpired legacy tokens again. Avoid rolling the frontend back while fragment links are outstanding. Never reset the database. Record the outcome and actual deployed revisions.
+
+## Rollout controls
+
+On Render, `LIFEMAP_PRIVATE_DB_HOST` can bind the API to the short internal name of its existing Oregon database. Only enable it after confirming the workspace, region and instance. The application rejects mismatched database names in the host, nonstandard ports and unexpected URL options. It keeps the original credentials and database name. Internal TLS requires encryption and uses Render's private network for endpoint trust because the certificate is self-signed. Check for TLS on a fresh `lifemap-api-private` connection in the database before changing any firewall rules. The binding does not change those rules.
+
+Startup reads schema definitions. The readiness endpoint checks connectivity with `SELECT 1` and caches success for five seconds. Daily cleanup and archiving run at 08:20 UTC independently of restarts. Check archive delivery after the first daily run. Frontend builds on the production service keep ten hash-verified public modules for previously opened tabs until 23 December 2026 at 05:30 UTC. Remove the temporary build step and fallback after that window.
 
 ## Verification record
 
 | Check | Result on the candidate |
 | --- | --- |
-| Node tests, including in-memory PostgreSQL | 67 passed, zero failures or skips |
+| Node tests, including in-memory PostgreSQL | 69 passed, zero failures or skips |
 | Python classifier with mocked provider | 3 passed |
 | Frontend build and offline Chromium | Passed reset and invitation links, guest estimate, signed-in Register, Analytics, Improvement, navigation and mobile widths. Vite reports a large main bundle. |
 | npm advisories, both full locked dependency trees | Initially 28 frontend and 14 backend findings, including development dependencies. After updating, both reported zero on 16 December. This result is limited to advisories known to npm. |

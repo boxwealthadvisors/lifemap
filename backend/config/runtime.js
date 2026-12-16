@@ -35,11 +35,22 @@ export function databaseConfig(env) {
     credentials = { user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
       database: decodeURIComponent(url.pathname.slice(1)) }
   } catch { throw new Error('Invalid PostgreSQL DATABASE_URL') }
-  const host = url.hostname
+  let host = url.hostname
   if (!['postgres:', 'postgresql:'].includes(url.protocol) || !host || host.includes('%') ||
       !credentials.database || !credentials.user || !credentials.password || url.hash ||
       isIP(host) || host.startsWith('[')) {
     throw new Error('Use a PostgreSQL URL with a DNS hostname, database and credentials')
+  }
+  // Opt in only after confirming the service and database share a Render private network.
+  // Never forward credentials to a different instance, port, custom hostname or arbitrary override.
+  const privateHost = env.LIFEMAP_PRIVATE_DB_HOST
+  if (privateHost) {
+    if (env.RENDER !== 'true' || !/^dpg-[a-z0-9]+-[a-z]$/.test(privateHost) ||
+        (url.port && url.port !== '5432') ||
+        (host !== privateHost && host !== privateHost + '.oregon-postgres.render.com')) {
+      throw new Error('Private database binding does not match the configured database')
+    }
+    host = privateHost
   }
   const internal = env.RENDER === 'true' && /^dpg-[a-z0-9]+-[a-z]$/.test(host)
   const permitted = internal ? ['require'] : ['require', 'verify-full']
@@ -49,7 +60,8 @@ export function databaseConfig(env) {
   // Render's single-label private-network endpoints present self-signed certificates.
   // TLS is still mandatory. All other hosts require chain and hostname validation.
   const ssl = { minVersion: 'TLSv1.2', rejectUnauthorized: !internal }
-  return { ...limits, ...credentials, host, port: Number(url.port || 5432), ssl }
+  const application_name = internal ? 'lifemap-api-private' : 'lifemap-api'
+  return { ...limits, ...credentials, host, port: Number(url.port || 5432), ssl, application_name }
 }
 
 export async function checkSecuritySchema(db) {

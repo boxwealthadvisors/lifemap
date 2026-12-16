@@ -53,7 +53,7 @@ export function concurrencyLimit(max) {
   }
 }
 
-export function createApi(env = process.env) {
+export function createApi(env = process.env, db) {
   const prod = isProduction(env)
   const origins = allowedOrigins(env)
   const app = express()
@@ -72,7 +72,22 @@ export function createApi(env = process.env) {
     })
     next()
   })
-  app.get('/health', (_req, res) => res.json({ status: 'OK' }))
+  // Coalesce readiness checks. No account records or database diagnostics enter this response.
+  let checking
+  let healthyUntil = 0
+  app.get('/health', async (_req, res) => {
+    try {
+      if (db && Date.now() >= healthyUntil) {
+        checking ||= db.query({ text: 'SELECT 1', query_timeout: 2500 })
+          .then(() => { healthyUntil = Date.now() + 5000 })
+          .finally(() => { checking = undefined })
+        await checking
+      }
+      res.json({ status: 'OK' })
+    } catch {
+      res.status(503).json({ status: 'Unavailable' })
+    }
+  })
   app.use((req, res, next) => {
     const origin = req.get('Origin')
     const local = !prod && /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(origin)

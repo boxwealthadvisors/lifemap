@@ -12,7 +12,7 @@ import financialRoutes from './routes/financial.js'
 import adminFinancialRoutes from './routes/adminFinancial.js'
 
 assertDeployment(process.env)
-const app = createApi()
+const app = createApi(process.env, pool)
 const PORT = process.env.PORT || 10000
 
 async function prepareRoutes() {
@@ -63,13 +63,22 @@ const server = app.listen(PORT, () => console.log('[server] API ready'))
 server.headersTimeout = 15000
 server.requestTimeout = 30000
 
-const maintain = () => dailyMaintenance().catch(() => console.error('[server] scheduled maintenance failed'))
-maintain()
-const maintenance = setInterval(maintain, 24 * 60 * 60 * 1000)
-maintenance.unref()
+// Maintain the existing daily window independently of restarts. Deployments themselves
+// must not purge deleted items, prune archives or send archive notifications.
+function scheduleMaintenance() {
+  const now = new Date()
+  const next = new Date(now)
+  next.setUTCHours(8, 20, 0, 0)
+  if (next <= now) next.setUTCDate(next.getUTCDate() + 1)
+  return setTimeout(() => {
+    maintenance = scheduleMaintenance()
+    dailyMaintenance().catch(() => console.error('[server] scheduled maintenance failed'))
+  }, next - now).unref()
+}
+let maintenance = scheduleMaintenance()
 
 function shutdown() {
-  clearInterval(maintenance)
+  clearTimeout(maintenance)
   server.close(() => pool.end().then(() => process.exit(0)).catch(fatal))
   setTimeout(() => process.exit(1), 25000).unref()
 }

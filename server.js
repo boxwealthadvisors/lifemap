@@ -3,6 +3,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { existsSync } from 'fs';
 import { frontendHeaders } from './frontendSecurity.js';
+import { bridgeEnd } from './scripts/preserve-open-tabs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -37,6 +38,17 @@ app.use(express.static(distPath, {
   index: false,
   setHeaders: (res, file) => res.set(headersFor(file)),
 }));
+
+// Current files always win. Only serve the pinned previous assets during the transition.
+const prior = express.static(join(distPath, '.prior'), {
+  index: false, redirect: false, etag: false, cacheControl: false,
+});
+app.use('/assets', (req, res, next) => {
+  if (!/^\/[\w-]+\.(?:css|js)$/.test(req.path)) return next();
+  const missing = err => err ? next(err) : res.status(404).type('text').send('Asset unavailable');
+  if (Date.now() >= bridgeEnd) return missing();
+  return prior(req, res, missing);
+});
 
 // Handle React Router - serve index.html for ALL routes (including root)
 // This must be last, after static file serving

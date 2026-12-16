@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/preserve-open-tabs.js",
     "test:launch": "node --test --test-concurrency=2 \"backend/**/*.test.js\" \"tests/*.test.js\"",
     "check:edge": "node scripts/check-lifemap-tls.js",
     "check:dependencies": "npm audit --audit-level=low && npm --prefix backend audit --audit-level=low",
