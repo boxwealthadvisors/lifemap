@@ -51,13 +51,20 @@ The broad network rule does not imply anonymous access or an intrusion. The live
 
 On Render, `LIFEMAP_PRIVATE_DB_HOST` can bind the API to the short internal name of its existing Oregon database. Only enable it after confirming the workspace, region and instance. The application rejects mismatched database names in the host, nonstandard ports and unexpected URL options. It keeps the original credentials and database name. Internal TLS requires encryption and uses Render's private network for endpoint trust because the certificate is self-signed. Check for TLS on a fresh `lifemap-api-private` connection in the database before changing any firewall rules. The binding does not change those rules.
 
-Startup reads schema definitions. The readiness endpoint checks connectivity with `SELECT 1` and caches success for five seconds. Daily cleanup and archiving run at 08:20 UTC independently of restarts. Check archive delivery after the first daily run. Frontend builds on the production service keep ten hash-verified public modules for previously opened tabs until 23 December 2026 at 05:30 UTC. Remove the temporary build step and fallback after that window.
+Startup reads schema definitions. The readiness endpoint checks connectivity with `SELECT 1` and caches success for five seconds. Daily cleanup and archiving run at 08:20 UTC independently of restarts. Check archive delivery after the first daily run. Frontend builds keep the 18 distinct hash-verified public modules from the two earlier builds for open tabs until 23 December 2026 at 05:30 UTC. Remove the temporary build step, fallback and compressed archive after that window. Older tabs need a fresh page load to receive the new browser controls.
+
+## Shared-browser follow-up
+
+A synthetic shared-device rehearsal showed that an already-open tab could display a signed-out plan and an empty profile could inherit the previous profile's assumptions. The follow-up locks the view when a tab's credentials no longer match, isolates pending requests and requires server confirmation of the same client before reopening it. Staff reopen a fresh authorized view. Failed plan reads pause editing until retry. The active application reads current profile values and leaves earlier unowned browser caches untouched. Financial plans continue to save to the API. Sign out on shared devices and use separate browser profiles.
+
+The view lock protects ordinary use. Anyone with local access to the browser profile may still be able to inspect stored credentials, earlier caches and in-memory edits. Review the older caches with a recovery process before any removal. Rehearse staff switching, recovery of unsaved edits and permission changes before launch. Keep legacy components that still read shared browser storage outside the route tree.
 
 ## Verification record
 
 | Check | Result on the candidate |
 | --- | --- |
-| Node tests, including in-memory PostgreSQL | 69 passed, zero failures or skips |
+| Node tests, including in-memory PostgreSQL | 73 passed, zero failures or skips |
+| Shared-browser regression | Three synthetic clients with two tabs. Passed with empty storage and pre-existing drafts, including a failed read and retry, blank profile, account switching and same-client recovery. |
 | Python classifier with mocked provider | 3 passed |
 | Frontend build and offline Chromium | Passed reset and invitation links, guest estimate, signed-in Register, Analytics, Improvement, navigation and mobile widths. Vite reports a large main bundle. |
 | npm advisories, both full locked dependency trees | Initially 28 frontend and 14 backend findings, including development dependencies. After updating, both reported zero on 16 December. This result is limited to advisories known to npm. |
@@ -75,4 +82,4 @@ npm run check:dependencies
 npm run check:edge
 ```
 
-For the Chromium regression, build with `VITE_LOANS_V2=true` and `VITE_API_URL=http://127.0.0.1:4318/api`. Run `npm run build` and `node tests/loanShell.cjs` with Playwright and Chrome available. This build is for local tests only. Rebuild with the approved deployment configuration for staging or production. The live configuration values, provider account controls, historical logs and recovery drill remain to be verified.
+For the Chromium regression, build with `VITE_LOANS_V2=true` and `VITE_API_URL=http://127.0.0.1:4318/api`. Run `npm run build`, `node tests/loanShell.cjs` and `node tests/sharedBrowser.mjs` with Playwright and Chrome available. This build is for local tests only. Rebuild with the approved deployment configuration for staging or production. The live configuration values, provider account controls, historical logs and recovery drill remain to be verified.

@@ -5,12 +5,12 @@ import {
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '../contexts/AuthContext';
-import { useLifeSheetStore } from '../store/enhanced-store';
+import { readPlanAssumptions } from '../lib/planAssumptions';
 import { calculateGoalsProgress, calculateGoalsFundingNeed, calculateProjectionYears } from '../lib/chartCalculations';
 
 export default function GoalsChart({ goals = [], assets = [], chartType: externalChartType = null }) {
   const { user, isAuthenticated } = useAuth();
-  const { lifeSheet } = useLifeSheetStore();
+  const { age, assetGrowthRate } = readPlanAssumptions(user?.id);
   const [progressData, setProgressData] = useState([]);
   const [fundingData, setFundingData] = useState([]);
   const [internalChartType, setInternalChartType] = useState('progress'); // 'progress' or 'funding'
@@ -28,22 +28,21 @@ export default function GoalsChart({ goals = [], assets = [], chartType: externa
 
     try {
       const currentYear = new Date().getFullYear();
-      const currentAge = parseInt(lifeSheet?.age) || 30;
+      const currentAge = parseInt(age) || 30;
+      const fallbackReturn = (assetGrowthRate ?? 0.06) * 100;
       const projectionYears = calculateProjectionYears(currentAge, 80);
       
       // Calculate progress data for donut charts
-      const progress = calculateGoalsProgress(goals, assets, currentYear);
-      console.log('🎯 GoalsChart progress data:', progress);
+      const progress = calculateGoalsProgress(goals, assets, currentYear, fallbackReturn);
       setProgressData(progress);
 
       // Calculate funding need data for area chart
-      const funding = calculateGoalsFundingNeed(goals, assets, currentYear, projectionYears);
-      console.log('🎯 GoalsChart funding data:', funding);
+      const funding = calculateGoalsFundingNeed(goals, assets, currentYear, projectionYears, fallbackReturn);
       setFundingData(funding);
     } catch (error) {
       console.error('Error calculating goals chart data:', error);
     }
-  }, [isAuthenticated, user, goals, assets, lifeSheet?.age]);
+  }, [isAuthenticated, user, goals, assets, age, assetGrowthRate]);
 
   useEffect(() => {
     calculateData();

@@ -688,3 +688,22 @@ button.lm-brand {
   background: #f6f8fb;
 }
 
+.lm-mockup-loading[role="alert"] {
+  pointer-events: auto; flex-direction: column; gap: .9rem; text-align: center; padding: 1rem;
+}
+.lm-mockup-loading[role="alert"] a { text-decoration: underline; }
+#lifemap-session-cover { display: none; }
+html[data-plan-locked] body > :not(#lifemap-session-cover) { display: none !important; }
+html[data-plan-locked] body { pointer-events: auto !important; overflow: auto !important; }
+html[data-plan-locked] #lifemap-session-cover {
+  display: block; max-width: 34rem; margin: 12vh auto; padding: 1.5rem;
+  line-height: 1.5; color: #163b35; background: white; border-radius: 1rem;
+}
+#lifemap-session-cover h1 { font-size: 1.4rem; font-weight: 600; }
+#lifemap-session-cover p { margin: .75rem 0; }
+#lifemap-session-cover button {
+  display: block; padding: .65rem 1rem; background: #165b49; color: white;
+  border-radius: .5rem; margin: 1rem 0; cursor: pointer;
+}
+#lifemap-session-cover a { text-decoration: underline; }
+

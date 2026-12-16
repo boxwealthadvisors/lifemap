@@ -894,39 +894,10 @@ export const useLifeSheetStore = create(
         state.ui.graphDockPosition = position
       }),
 
-      // Data persistence
-      saveToLocalStorage: () => {
-        const state = get()
-        const dataToSave = {
-          lifeSheet: state.lifeSheet,
-          assets: state.assets,
-          workAssets: state.workAssets,
-          goals: state.goals,
-          loans: state.loans,
-          expenses: state.expenses,
-          insurance: state.insurance,
-          persons: state.persons,
-          earmarks: state.earmarks,
-          scenarios: state.scenarios,
-          currentScenario: state.currentScenario,
-        }
-        localStorage.setItem('lifeSheetData', JSON.stringify(dataToSave))
-      },
-
-      loadFromLocalStorage: () => {
-        try {
-          const saved = localStorage.getItem('lifeSheetData')
-          if (saved) {
-            const data = JSON.parse(saved)
-            set((state) => {
-              Object.assign(state, data)
-              get().recalculateAll()
-            })
-          }
-        } catch (error) {
-          console.error('Failed to load from localStorage:', error)
-        }
-      },
+      // Legacy EnhancedLifeSheet still calls these hooks. Leave shared
+      // browser data untouched and persist signed-in plans via the API only.
+      saveToLocalStorage: () => {},
+      loadFromLocalStorage: () => {},
     }))
   )
 )
@@ -956,21 +927,3 @@ export class EventBus {
 }
 
 export const eventBus = new EventBus()
-
-// Auto-save functionality
-let saveTimeout
-export const autoSave = () => {
-  clearTimeout(saveTimeout)
-  saveTimeout = setTimeout(() => {
-    useLifeSheetStore.getState().saveToLocalStorage()
-    eventBus.emit('dataSaved', { timestamp: new Date() })
-  }, 1000)
-}
-
-// Subscribe to store changes for auto-save
-useLifeSheetStore.subscribe(
-  (state) => state,
-  () => autoSave(),
-  { fireImmediately: false }
-)
-

@@ -99,7 +99,7 @@ const calculateSIPProjection = ({ initial, sipAmount, sipFrequency, annualRate, 
  * @param {number} currentYear - Current year
  * @returns {Array} Goals progress data
  */
-export const calculateGoalsProgress = (goals, assets, currentYear = new Date().getFullYear()) => {
+export const calculateGoalsProgress = (goals, assets, currentYear = new Date().getFullYear(), fallbackReturn = 6) => {
   console.log('🎯 calculateGoalsProgress called with:', { goals: goals.length, assets: assets.length, currentYear });
   return goals.map(goal => {
     // Handle both field name variations (name/target_amount vs description/amount)
@@ -121,10 +121,7 @@ export const calculateGoalsProgress = (goals, assets, currentYear = new Date().g
         const customData = asset.custom_data || {};
         const sipAmount = parseFloat(customData.sipAmount) || 0;
         const sipFrequency = customData.sipFrequency || 'Monthly';
-        // Get assetGrowthRate from Growth Assumptions as default
-        const quickCalcAssumptions = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('quickCalcAssumptions') || '{}') : {};
-        const defaultAssetGrowthRate = (quickCalcAssumptions.assetGrowthRate || 0.06) * 100; // Convert to percentage
-        const expectedReturn = parseFloat(customData.expectedReturn) || defaultAssetGrowthRate;
+        const expectedReturn = parseFloat(customData.expectedReturn) || fallbackReturn;
         const sipExpiryDate = customData.sipExpiryDate || '';
         
         // Calculate earmarked amount first (same as goalCalculations.js)
@@ -174,7 +171,7 @@ export const calculateGoalsProgress = (goals, assets, currentYear = new Date().g
  * @param {number} projectionYears - Years to project
  * @returns {Array} Annual funding requirements
  */
-export const calculateGoalsFundingNeed = (goals, assets, currentYear = new Date().getFullYear()) => {
+export const calculateGoalsFundingNeed = (goals, assets, currentYear = new Date().getFullYear(), projectionYears, fallbackReturn = 6) => {
   console.log('🎯 calculateGoalsFundingNeed called with:', { goals: goals.length, assets: assets.length, currentYear });
   
   if (!goals.length) return [];
@@ -212,10 +209,7 @@ export const calculateGoalsFundingNeed = (goals, assets, currentYear = new Date(
         const customData = asset.custom_data || {};
         const sipAmount = parseFloat(customData.sipAmount) || 0;
         const sipFrequency = customData.sipFrequency || 'Monthly';
-        // Get assetGrowthRate from Growth Assumptions as default
-        const quickCalcAssumptions = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('quickCalcAssumptions') || '{}') : {};
-        const defaultAssetGrowthRate = (quickCalcAssumptions.assetGrowthRate || 0.06) * 100; // Convert to percentage
-        const expectedReturn = parseFloat(customData.expectedReturn) || defaultAssetGrowthRate;
+        const expectedReturn = parseFloat(customData.expectedReturn) || fallbackReturn;
         const sipExpiryDate = customData.sipExpiryDate || '';
         
         // Calculate earmarked amount first

@@ -1,3 +1,4 @@
+import { planScope, profileAssumptions } from '@/lib/planAssumptions.js';
 
 import React, { useEffect, useRef, useState } from 'react';
 import EditableGrid from '@/components/EditableGrid.jsx';
@@ -19,16 +20,21 @@ export default function InsurancePage() {
   // Check if we're in admin mode
   const isAdminMode = !!adminUser?.userId;
   const effectiveUserId = isAdminMode ? adminUser.userId : (user?.id || null);
-  const effectiveIsAuthenticated = isAdminMode || !!user;
+  const scope = planScope(effectiveUserId, isAdminMode);
+  return <InsurancePlan key={scope || 'guest'} effectiveUserId={scope ? effectiveUserId : null} isAdminMode={isAdminMode} />;
+}
+
+function InsurancePlan({ effectiveUserId, isAdminMode }) {
+  const effectiveIsAuthenticated = !!effectiveUserId;
   const [rows, setRows] = useState([]);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const [loading, setLoading] = useState(true);
   const [savingRows, setSavingRows] = useState(new Set());
   
-  // Get financial data from store - same as OriginalLifeSheet
-  const { main, setLoans: setStoreLoans, setExpenses: setStoreExpenses, setGoals: setStoreGoals, hydrateMainInputs, sourcePreferences } = useLifeSheetStore();
-  
+  // Only use projections published by this client's own refresh.
+  const [detail, setDetail] = useState(null);
+
   // Local state for formData, loans, expenses, goals - same as OriginalLifeSheet
   const [formData, setFormData] = useState({
     age: '',
@@ -83,7 +89,6 @@ export default function InsurancePage() {
   
   // Calculate values (Quick Calculator or Detailed based on source preferences) - EXACT SAME as OriginalLifeSheet
   const calculateQuickCalculatorValues = () => {
-    const { detail } = useLifeSheetStore.getState();
     const useDetailedAssets = detail?.assets?.portfolioSeries && Object.keys(detail.assets.portfolioSeries).length > 0;
     const useDetailedIncome = detail?.workIncome?.series && Object.keys(detail.workIncome.series).length > 0;
     const useDetailedExpenses = detail?.expenses?.series && Object.keys(detail.expenses.series).length > 0;
@@ -155,7 +160,6 @@ export default function InsurancePage() {
   
   // Calculate using detailed data with inflation discounting - EXACT SAME as OriginalLifeSheet
   const calculateDetailedValues = () => {
-    const { detail } = useLifeSheetStore.getState();
     const inflation = (formData.inflationRate !== undefined && formData.inflationRate !== null && formData.inflationRate !== '') 
       ? parseFloat(formData.inflationRate) : 0.06;
     
@@ -238,11 +242,7 @@ export default function InsurancePage() {
     const inflationRaw = (formData.inflationRate !== undefined && formData.inflationRate !== null && formData.inflationRate !== '')
       ? parseFloat(formData.inflationRate) : 0.06;
     const inflation = inflationRaw > 1 ? inflationRaw / 100 : inflationRaw;
-    const storeExpenses = useLifeSheetStore.getState().expenses;
-    const expenseRows = (expenses && expenses.length)
-      ? expenses
-      : asList(storeExpenses, 'expenses');
-    const livingPv = livingExpensesPresentValue(expenseRows, age, lifespan, inflation);
+    const livingPv = livingExpensesPresentValue(expenses, age, lifespan, inflation);
     const totalEmi = loans.reduce((sum, loan) => sum + (parseFloat(loan.emi) || 0) * 12, 0);
     const discountedEmi = totalEmi / (1 + inflation);
     const totalFutureExpenses = livingPv + discountedEmi;
@@ -262,45 +262,26 @@ export default function InsurancePage() {
   useEffect(() => {
     if (effectiveIsAuthenticated && effectiveUserId) {
       loadInsurance();
-      refreshPlanStore(effectiveUserId, { admin: isAdminMode }).catch(() => {});
+      refreshPlanStore(effectiveUserId, {
+        admin: isAdminMode,
+        onPublished: () => setDetail(useLifeSheetStore.getState().detail),
+      }).catch(() => {});
 
-      try {
-        const quickCalcAssumptions = JSON.parse(localStorage.getItem('quickCalcAssumptions') || '{}');
-        if (Object.keys(quickCalcAssumptions).length > 0) {
-          setFormData(prev => ({
-            ...prev,
-            inflationRate: quickCalcAssumptions.inflationRate !== undefined ? quickCalcAssumptions.inflationRate : prev.inflationRate,
-            incomeGrowthRate: quickCalcAssumptions.incomeGrowthRate !== undefined ? quickCalcAssumptions.incomeGrowthRate : prev.incomeGrowthRate,
-            assetEquitySplit: quickCalcAssumptions.assetEquitySplit !== undefined ? quickCalcAssumptions.assetEquitySplit : prev.assetEquitySplit,
-            assetEquityGrowthRate: quickCalcAssumptions.assetEquityGrowthRate !== undefined ? quickCalcAssumptions.assetEquityGrowthRate : prev.assetEquityGrowthRate,
-            assetDebtGrowthRate: quickCalcAssumptions.assetDebtGrowthRate !== undefined ? quickCalcAssumptions.assetDebtGrowthRate : prev.assetDebtGrowthRate
-          }));
-        }
-      } catch (e) {
-        console.warn('Failed to load Quick Calculator assumptions from localStorage:', e);
-      }
-      
       // Load financial profile
       const profilePromise = isAdminMode
         ? ApiService.getFinancialProfileForUser(effectiveUserId)
         : ApiService.getFinancialProfile(effectiveUserId);
       profilePromise.then(res => {
-        const profile = res.profile || res;
-        if (profile) {
-          setFormData(prev => ({
-            ...prev,
-            age: profile.age || '',
-            currentAnnualGrossIncome: profile.current_annual_gross_income || '',
-            workTenureYears: profile.work_tenure_years || '',
-            totalAssetGrossMarketValue: profile.total_asset_gross_market_value || '',
-            totalLoanOutstandingValue: profile.total_loan_outstanding_value || '',
-            lifespanYears: profile.lifespan_years || 85,
-            incomeGrowthRate: profile.income_growth_rate != null ? parseFloat(profile.income_growth_rate) : prev.incomeGrowthRate,
-            inflationRate: profile.inflation_rate != null ? parseFloat(profile.inflation_rate) : prev.inflationRate,
-            assetEquityGrowthRate: profile.equity_growth_rate != null ? parseFloat(profile.equity_growth_rate) : prev.assetEquityGrowthRate,
-            assetDebtGrowthRate: profile.debt_growth_rate != null ? parseFloat(profile.debt_growth_rate) : prev.assetDebtGrowthRate
-          }));
-        }
+        const profile = res?.profile ?? res ?? {};
+        setFormData({
+          ...profileAssumptions(profile, { incomeGrowthRate: 0.06 }),
+          age: profile.age || '',
+          currentAnnualGrossIncome: profile.current_annual_gross_income || '',
+          workTenureYears: profile.work_tenure_years || '',
+          totalAssetGrossMarketValue: profile.total_asset_gross_market_value || '',
+          totalLoanOutstandingValue: profile.total_loan_outstanding_value || '',
+          loanTenureYears: profile.loan_tenure_years || ''
+        });
       }).catch(error => {
         console.error('❌ Profile fetch error:', error);
       });

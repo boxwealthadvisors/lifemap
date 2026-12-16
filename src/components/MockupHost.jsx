@@ -48,6 +48,7 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
   const [authOpen, setAuthOpen] = useState(false)
   const [authMode, setAuthMode] = useState('signin')
   const [planReady, setPlanReady] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const baseSrc = mockupSrc(page)
   const src = owned ? `${baseSrc}?owned=1` : baseSrc
   const displayName = accountLabel || user?.name || user?.email || null
@@ -110,7 +111,7 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
     }
     if (appliedRef.current) {
       applyBridgeChrome(bridge)
-      if (gen === hydrateGenRef.current) setPlanReady(true)
+      if (gen === hydrateGenRef.current && hydratedRef.current) setPlanReady(true)
       return
     }
     appliedRef.current = true
@@ -125,17 +126,19 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
         bridge.setAccount(null)
         return
       }
-      if (state) bridge.setState(state)
+      if (!state) throw new Error('Plan data unavailable')
+      bridge.setState(state)
       applyBridgeChrome(bridge)
       hydratedRef.current = true
+      setLoadFailed(false)
       setPlanReady(true)
-    } catch (error) {
-      appliedRef.current = false
+    } catch {
       if (gen !== hydrateGenRef.current) return
-      applyBridgeChrome(bridge)
-      hydratedRef.current = true
-      setPlanReady(true)
-      console.error('Failed to hydrate mockup from API', error)
+      // An incomplete plan must never be saved as an empty one on navigation.
+      appliedRef.current = false
+      hydratedRef.current = false
+      setPlanReady(false)
+      setLoadFailed(true)
     }
   }, [page, effectiveUserId, isAdminMode, applyBridgeChrome, themeReady, activeTheme])
   hydrateRef.current = hydrate
@@ -186,9 +189,10 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
     hydratedRef.current = false
     appliedRef.current = false
     persistChainRef.current = Promise.resolve()
+    setLoadFailed(false)
     setPlanReady(false)
     if (effectiveUserId) {
-      statePromiseRef.current = loadMockupState(page, effectiveUserId, syncOpts)
+      statePromiseRef.current = loadMockupState(page, effectiveUserId, syncOpts).catch(() => null)
     } else {
       statePromiseRef.current = null
       if (!authLoading) setPlanReady(true)
@@ -381,7 +385,18 @@ function LegacyMockup({ page, accountLabel, onNavigate, onExit }) {
 
   return (
     <div className={`lm-mockup-host${isAdminMode ? ' is-admin' : ''}`}>
-      {planReady ? null : (
+      {loadFailed && owned ? (
+        <div className="lm-mockup-loading" role="alert">
+          <span>We couldn’t load the full plan. Saving is paused.</span>
+          <button type="button" className="lm-btn" onClick={() => {
+            setLoadFailed(false)
+            statePromiseRef.current = null
+            appliedRef.current = false
+            hydrate()
+          }}>Try again</button>
+          <a href="/">Return home</a>
+        </div>
+      ) : planReady ? null : (
         <div className="lm-mockup-loading" role="status">Loading your plan…</div>
       )}
       <iframe

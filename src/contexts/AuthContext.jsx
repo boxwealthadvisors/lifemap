@@ -3,6 +3,8 @@ import ApiService from '../services/api';
 import { useDebounce } from '../utils/debounce';
 import { toast } from 'sonner';
 import { planMessage } from '../lib/frameMessages';
+import { tabSession } from '../lib/tabSession';
+import TabPrivacy from '../components/TabPrivacy';
 
 const AuthContext = createContext();
 
@@ -29,15 +31,18 @@ export const AuthProvider = ({ children }) => {
   const lastPersistedRef = useRef(0);
 
   const clearAuthStorage = () => {
+    if (!tabSession.current()) return;
     localStorage.removeItem('authToken');
     localStorage.removeItem('adminToken');
     sessionStorage.removeItem('authToken');
     sessionStorage.removeItem('adminToken');
     localStorage.removeItem(LAST_ACTIVITY_KEY);
+    tabSession.bind();
   };
 
   // Records user activity; persisted (throttled) so other tabs and reloads share the idle clock
   const touchActivity = (force = false) => {
+    if (!tabSession.current()) return;
     const now = Date.now();
     lastActivityRef.current = now;
     if (force || now - lastPersistedRef.current > 5000) {
@@ -49,7 +54,7 @@ export const AuthProvider = ({ children }) => {
   // Debounced auth check to prevent request flooding
   const debouncedCheckAuth = useDebounce(() => {
     const hasToken = Boolean(localStorage.getItem('authToken'));
-    if (hasToken) checkAuthStatus({ silent: true });
+    if (hasToken && tabSession.current()) checkAuthStatus({ silent: true });
   }, 400);
 
   // Check if user is already logged in on app start
@@ -86,10 +91,10 @@ export const AuthProvider = ({ children }) => {
     try {
       if (!silent) setLoading(true);
       const response = await ApiService.getProfile();
-      if (epoch !== authEpochRef.current) return;
+      if (epoch !== authEpochRef.current || !tabSession.current()) return;
       setUser(response.user);
     } catch (error) {
-      if (epoch !== authEpochRef.current) return;
+      if (epoch !== authEpochRef.current || !tabSession.current()) return;
       const msg = String(error.message || '').toLowerCase();
       const unauth = msg.includes('not authenticated') || msg.includes('access token') || msg.includes('401');
       if (silent && !unauth) return;
@@ -106,17 +111,19 @@ export const AuthProvider = ({ children }) => {
   };
 
   const checkAdminStatus = async () => {
+    const epoch = authEpochRef.current;
     try {
       setLoading(true);
       // Fetch admin profile from backend
       const response = await ApiService.getAdminProfile();
-      if (response.admin) {
+      if (response.admin && epoch === authEpochRef.current && tabSession.current()) {
         setAdmin(response.admin);
       }
     } catch (error) {
-      console.error('[AuthContext] Failed to check admin status:', error);
+      if (!tabSession.current() || epoch !== authEpochRef.current) return;
       // If token is invalid, clear it
       localStorage.removeItem('adminToken');
+      tabSession.bind();
       setAdmin(null);
     } finally {
       setLoading(false);
@@ -125,6 +132,7 @@ export const AuthProvider = ({ children }) => {
 
   // Stores the session token and sets user/admin state according to role
   const applySession = (response) => {
+    tabSession.assert();
     const role = response.role || 'client';
     if (role === 'admin' || role === 'super_admin') {
       setAdmin(response.user);
@@ -132,6 +140,7 @@ export const AuthProvider = ({ children }) => {
       if (response.token) {
         localStorage.setItem('adminToken', response.token);
         localStorage.removeItem('authToken');
+        tabSession.bind(null, response.token);
       }
     } else {
       setUser(response.user);
@@ -139,6 +148,7 @@ export const AuthProvider = ({ children }) => {
       if (response.token) {
         localStorage.setItem('authToken', response.token);
         localStorage.removeItem('adminToken');
+        tabSession.bind(response.token);
       }
     }
     touchActivity(true);
@@ -200,9 +210,11 @@ export const AuthProvider = ({ children }) => {
         ...userData,
         consentAccepted: userData?.consentAccepted === true,
       });
+      tabSession.assert();
       if (response.token) {
         localStorage.setItem('authToken', response.token);
         localStorage.removeItem('adminToken');
+        tabSession.bind(response.token);
       }
       setUser(response.user);
       setAdmin(null);
@@ -233,6 +245,7 @@ export const AuthProvider = ({ children }) => {
   });
 
   const logout = async () => {
+    if (!tabSession.current()) return;
     authEpochRef.current += 1;
     setError(null);
     const pending = serverLogout();
@@ -248,12 +261,14 @@ export const AuthProvider = ({ children }) => {
       setError(null);
       setLoading(true);
       const response = await ApiService.superAdminLogin(credentials);
+      tabSession.assert();
       setAdmin(response.user);
       
       // Store admin token in localStorage
       if (response.token) {
         localStorage.setItem('adminToken', response.token);
         localStorage.removeItem('authToken'); // Clear user token if exists
+        tabSession.bind(null, response.token);
       }
       
       return response;
@@ -270,12 +285,14 @@ export const AuthProvider = ({ children }) => {
       setError(null);
       setLoading(true);
       const response = await ApiService.adminLogin(credentials);
+      tabSession.assert();
       setAdmin(response.user);
       
       // Store admin token in localStorage
       if (response.token) {
         localStorage.setItem('adminToken', response.token);
         localStorage.removeItem('authToken'); // Clear user token if exists
+        tabSession.bind(null, response.token);
       }
       
       return response;
@@ -288,6 +305,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const adminLogout = async () => {
+    if (!tabSession.current()) return;
     authEpochRef.current += 1;
     setError(null);
     const pending = serverLogout();
@@ -314,6 +332,7 @@ export const AuthProvider = ({ children }) => {
     }
 
     const idleOut = async () => {
+      if (!tabSession.current()) return;
       try { sessionStorage.setItem(IDLE_NOTICE_KEY, '1'); } catch { /* ignore */ }
       const { logout: doLogout, adminLogout: doAdminLogout } = logoutHandlersRef.current;
       await Promise.allSettled([doLogout(), doAdminLogout()]);
@@ -409,6 +428,7 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider value={value}>
+      <TabPrivacy user={user} admin={admin} />
       {children}
     </AuthContext.Provider>
   );

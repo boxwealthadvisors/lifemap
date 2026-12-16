@@ -1,3 +1,4 @@
+import { profileAge, profileAssumptions, setPlanAssumptions } from './planAssumptions.js'
 import ApiService from '../services/api'
 import {
   annualAmount,
@@ -167,19 +168,6 @@ const yearOf = (value) => {
   return match ? Number(match[1]) : ''
 }
 
-function readAssumptions() {
-  try {
-    return JSON.parse(localStorage.getItem('quickCalcAssumptions') || '{}')
-  } catch {
-    return {}
-  }
-}
-
-function writeAssumptions(next) {
-  const prev = readAssumptions()
-  localStorage.setItem('quickCalcAssumptions', JSON.stringify({ ...prev, ...next }))
-}
-
 function createdId(created) {
   if (!created || typeof created !== 'object') return null
   return (
@@ -191,24 +179,6 @@ function createdId(created) {
     created.plannedLoan?.id ||
     null
   )
-}
-
-function profileAge(profile, local = readAssumptions()) {
-  const age = num(profile?.age ?? local.age, 32)
-  return age >= 16 && age <= 100 ? age : 32
-}
-
-function profileAssumptions(profile, local = readAssumptions()) {
-  return {
-    inflationRate: asRate(profile?.inflation_rate ?? local.inflationRate, 0.06),
-    assetGrowthRate: asRate(profile?.asset_growth_rate ?? local.assetGrowthRate, 0.11),
-    incomeGrowthRate: asRate(profile?.income_growth_rate ?? local.incomeGrowthRate, 0.08),
-    equityGrowthRate: asRate(profile?.equity_growth_rate ?? local.assetEquityGrowthRate, 0.15),
-    debtGrowthRate: asRate(profile?.debt_growth_rate ?? local.assetDebtGrowthRate, 0.07),
-    assetEquitySplit: asRate(local.assetEquitySplit, 0.6),
-    lifespanYears: num(profile?.lifespan_years ?? local.lifespanYears, 85),
-    age: profileAge(profile, local),
-  }
 }
 
 function toFpExpense(e, age, life) {
@@ -271,7 +241,7 @@ function toExpenseRow(e, age, life, loanIds) {
 }
 
 async function upsertProfile(api, payload) {
-  const profileRes = await api.getFinancialProfile().catch(() => null)
+  const profileRes = await api.getFinancialProfile()
   const profile = profileRes?.profile
   if (profile?.id) return api.updateFinancialProfile(profile.id, payload)
   return api.createFinancialProfile({
@@ -281,7 +251,7 @@ async function upsertProfile(api, payload) {
 }
 
 async function ensureProfile(api, extra = {}) {
-  const profileRes = await api.getFinancialProfile().catch(() => null)
+  const profileRes = await api.getFinancialProfile()
   if (profileRes?.profile?.id) {
     if (Object.keys(extra).length) {
       await api.updateFinancialProfile(profileRes.profile.id, extra).catch(() => {})
@@ -298,19 +268,19 @@ async function ensureProfile(api, extra = {}) {
 export async function loadMockupState(page, userId, options = {}) {
   const api = bindFinancialApi(userId, options.admin)
   try {
-  const profileRes = await api.getFinancialProfile().catch(() => null)
+  const profileRes = await api.getFinancialProfile()
   const profile = profileRes?.profile || null
   const assumptions = profileAssumptions(profile)
-  writeAssumptions(assumptions)
+  setPlanAssumptions(userId, options.admin, assumptions)
   const age = assumptions.age
 
   if (page === 'fp') {
     const [assetsRes, loansRes, goalsRes, expensesRes, workRes] = await Promise.all([
-      api.getFinancialAssets().catch(() => ({})),
-      api.getFinancialLoans().catch(() => ({})),
-      api.getFinancialGoals().catch(() => ({})),
-      api.getFinancialExpenses().catch(() => ({})),
-      api.getWorkAssets().catch(() => []),
+      api.getFinancialAssets(),
+      api.getFinancialLoans(),
+      api.getFinancialGoals(),
+      api.getFinancialExpenses(),
+      api.getWorkAssets(),
     ])
     const assetsCombined = combinedAssets(profile, assetsRes)
     const salary = num(profile?.current_annual_gross_income)
@@ -375,8 +345,8 @@ export async function loadMockupState(page, userId, options = {}) {
 
   if (page === 'assets') {
     const [res, goalsRes] = await Promise.all([
-      api.getFinancialAssets().catch(() => ({})),
-      api.getFinancialGoals().catch(() => ({})),
+      api.getFinancialAssets(),
+      api.getFinancialGoals(),
     ])
     const ROWS = asList(res, 'assets').map((a) => {
       const cd = a.custom_data || {}
@@ -423,7 +393,7 @@ export async function loadMockupState(page, userId, options = {}) {
   }
 
   if (page === 'work') {
-    const res = await api.getWorkAssets().catch(() => [])
+    const res = await api.getWorkAssets()
     const list = asList(res, 'workAssets', 'assets', 'data')
     const colors = [
       '#2f6fd0', '#0d8a78', '#e9a23b', '#c94f70', '#7b61c9',
@@ -479,9 +449,9 @@ export async function loadMockupState(page, userId, options = {}) {
 
   if (page === 'goals') {
     const [res, assetsRes, workRes] = await Promise.all([
-      api.getFinancialGoals().catch(() => ({})),
-      api.getFinancialAssets().catch(() => ({})),
-      api.getWorkAssets().catch(() => []),
+      api.getFinancialGoals(),
+      api.getFinancialAssets(),
+      api.getWorkAssets(),
     ])
     const lm = (g) => g.custom_data?.lifemap || {}
     const ROWS = asList(res, 'goals').map((g) => {
@@ -543,8 +513,8 @@ export async function loadMockupState(page, userId, options = {}) {
 
   if (page === 'loans') {
     const [res, plannedRes] = await Promise.all([
-      api.getFinancialLoans().catch(() => ({})),
-      api.getPlannedLoans().catch(() => ({})),
+      api.getFinancialLoans(),
+      api.getPlannedLoans(),
     ])
     const ROWS = asList(res, 'loans').map((l) => ({
       id: l.id,
@@ -577,9 +547,9 @@ export async function loadMockupState(page, userId, options = {}) {
 
   if (page === 'expenses') {
     const [res, assetsRes, loansRes] = await Promise.all([
-      api.getFinancialExpenses().catch(() => ({})),
-      api.getFinancialAssets().catch(() => ({})),
-      api.getFinancialLoans().catch(() => ({})),
+      api.getFinancialExpenses(),
+      api.getFinancialAssets(),
+      api.getFinancialLoans(),
     ])
     const life = assumptions.lifespanYears || 90
     const loanIds = new Set(asList(loansRes, 'loans').map((l) => String(l.id)))
@@ -672,7 +642,7 @@ function asLinkedAssets(list) {
 }
 
 async function syncGoalLinksFromAssets(api, assetRows) {
-  const goalsRes = await api.getFinancialGoals().catch(() => ({}))
+  const goalsRes = await api.getFinancialGoals()
   const goals = asList(goalsRes, 'goals')
   for (const goal of goals) {
     const linked = []
@@ -699,7 +669,7 @@ async function syncGoalLinksFromAssets(api, assetRows) {
 }
 
 async function syncAssetEarmarksFromGoals(api, goalRows) {
-  const assetsRes = await api.getFinancialAssets().catch(() => ({}))
+  const assetsRes = await api.getFinancialAssets()
   const assets = asList(assetsRes, 'assets')
   for (const asset of assets) {
     const earmarks = []
@@ -753,13 +723,6 @@ export async function saveMockupState(page, userId, state, options = {}) {
         workTill: num(m.workTill, S.workTill),
       })),
     }
-    writeAssumptions({
-      inflationRate: payload.inflation_rate,
-      assetGrowthRate: payload.asset_growth_rate,
-      incomeGrowthRate: payload.income_growth_rate,
-      lifespanYears: payload.lifespan_years,
-      age: payload.age,
-    })
     await upsertProfile(api, payload)
     return
   }
@@ -767,7 +730,7 @@ export async function saveMockupState(page, userId, state, options = {}) {
   if (page === 'assets') {
     if (!Array.isArray(state.ROWS)) return
     await ensureProfile(api)
-    const res = await api.getFinancialAssets().catch(() => ({}))
+    const res = await api.getFinancialAssets()
     await syncCollection({
       existing: asList(res, 'assets'),
       next: state.ROWS || [],
@@ -813,7 +776,7 @@ export async function saveMockupState(page, userId, state, options = {}) {
     const owned = rows.filter((r) => !isFutureStart(r.start))
     const fin = owned.filter((r) => (r.tag || '') !== 'Personal').reduce((s, r) => s + num(r.val), 0)
     const personal = owned.filter((r) => (r.tag || '') === 'Personal').reduce((s, r) => s + num(r.val), 0)
-    const profileRes = await api.getFinancialProfile().catch(() => null)
+    const profileRes = await api.getFinancialProfile()
     const current = profileRes?.profile
     const lump = floorLump(current?.total_asset_gross_market_value, fin + personal)
     const personalLump = floorLump(current?.personal_asset_value, personal)
@@ -829,7 +792,7 @@ export async function saveMockupState(page, userId, state, options = {}) {
     if (!Array.isArray(state.ROWS)) return
     const agePatch = state.AGE ? { age: num(state.AGE) } : {}
     await ensureProfile(api, agePatch)
-    const res = await api.getWorkAssets().catch(() => [])
+    const res = await api.getWorkAssets()
     const openRows = (state.ROWS || []).filter((r) => !r.locked)
     await syncCollection({
       existing: asList(res, 'workAssets', 'assets', 'data'),
@@ -848,7 +811,7 @@ export async function saveMockupState(page, userId, state, options = {}) {
     })
     const salaryRow = (state.ROWS || []).find((r) => r.kind === 'salary')
     const hhRows = (state.ROWS || []).filter((r) => r.kind === 'household')
-    const profileRes = await api.getFinancialProfile().catch(() => null)
+    const profileRes = await api.getFinancialProfile()
     const current = profileRes?.profile
     const patch = { ...agePatch }
     if (salaryRow) {
@@ -884,7 +847,7 @@ export async function saveMockupState(page, userId, state, options = {}) {
 
   if (page === 'goals') {
     if (!Array.isArray(state.ROWS)) return
-    const res = await api.getFinancialGoals().catch(() => ({}))
+    const res = await api.getFinancialGoals()
     const age = num(state.AGE, 32)
     await syncCollection({
       existing: asList(res, 'goals'),
@@ -920,7 +883,6 @@ export async function saveMockupState(page, userId, state, options = {}) {
     })
     await syncAssetEarmarksFromGoals(api, state.ROWS || [])
     const assetGrowthRate = asRate(state.RET, 0.11)
-    writeAssumptions({ assetGrowthRate, age })
     await upsertProfile(api, { age, asset_growth_rate: assetGrowthRate }).catch(() => {})
     return
   }
@@ -928,8 +890,8 @@ export async function saveMockupState(page, userId, state, options = {}) {
   if (page === 'loans') {
     if (!Array.isArray(state.ROWS) && !Array.isArray(state.PLAN)) return
     const [res, plannedRes] = await Promise.all([
-      api.getFinancialLoans().catch(() => ({})),
-      api.getPlannedLoans().catch(() => ({})),
+      api.getFinancialLoans(),
+      api.getPlannedLoans(),
     ])
     await syncCollection({
       existing: asList(res, 'loans'),
@@ -973,8 +935,8 @@ export async function saveMockupState(page, userId, state, options = {}) {
   if (page === 'expenses') {
     if (!Array.isArray(state.ROWS)) return
     const [res, loansRes] = await Promise.all([
-      api.getFinancialExpenses().catch(() => ({})),
-      api.getFinancialLoans().catch(() => ({})),
+      api.getFinancialExpenses(),
+      api.getFinancialLoans(),
     ])
     const existing = asList(res, 'expenses')
     const loanIds = new Set(asList(loansRes, 'loans').map((l) => String(l.id)))
@@ -1021,7 +983,6 @@ export async function saveMockupState(page, userId, state, options = {}) {
       },
     })
     const inflationRate = asRate(state.GINF, 0.06)
-    writeAssumptions({ inflationRate, lifespanYears, age })
     await upsertProfile(api, {
       inflation_rate: inflationRate,
       lifespan_years: lifespanYears,
@@ -1037,14 +998,16 @@ export async function refreshPlanStore(userId, options = {}) {
   if (!userId) return
   const api = bindFinancialApi(userId, options.admin)
   const [profileRes, assets, work, expenses, loans, goals] = await Promise.all([
-    api.getFinancialProfile().catch(() => null),
-    api.getFinancialAssets().catch(() => ({})),
-    api.getWorkAssets().catch(() => []),
-    api.getFinancialExpenses().catch(() => ({})),
-    api.getFinancialLoans().catch(() => ({})),
-    api.getFinancialGoals().catch(() => ({})),
+    api.getFinancialProfile(),
+    api.getFinancialAssets(),
+    api.getWorkAssets(),
+    api.getFinancialExpenses(),
+    api.getFinancialLoans(),
+    api.getFinancialGoals(),
   ])
   const profile = profileRes?.profile || null
+  const assumptions = profileAssumptions(profile)
+  setPlanAssumptions(userId, options.admin, assumptions)
   publishPlanToStore({
     profile,
     assets,
@@ -1052,6 +1015,7 @@ export async function refreshPlanStore(userId, options = {}) {
     expenses,
     loans,
     goals,
-    assumptions: profileAssumptions(profile),
+    assumptions,
   })
+  options.onPublished?.()
 }

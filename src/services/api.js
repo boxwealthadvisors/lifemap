@@ -1,4 +1,5 @@
 import { warnExpiredSave } from '../lib/sessionNotice.js';
+import { tabSession } from '../lib/tabSession.js';
 // API service for Life Sheet backend integration
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:10000/api';
 
@@ -25,7 +26,8 @@ class ApiService {
   async request(endpoint, options = {}) {
     const url = `${this.baseURL}${endpoint}`;
     const method = (options.method || 'GET').toUpperCase();
-    const dedupeKey = `${method} ${endpoint}`;
+    const { generation, client: userToken, staff: adminToken } = tabSession.snapshot();
+    const dedupeKey = `${generation} ${method} ${endpoint}`;
     const now = Date.now();
 
     // Only collapse duplicate GETs. POST/PUT/DELETE must not share a promise —
@@ -37,9 +39,6 @@ class ApiService {
       }
     }
 
-    // Get token from localStorage (check admin token first, then user token)
-    const adminToken = localStorage.getItem('adminToken');
-    const userToken = localStorage.getItem('authToken');
     // For admin endpoints, prioritize admin token; for regular endpoints, use user token
     const path = endpoint.split('?')[0];
     // /totp/* is the staff authenticator-app API (admin / super admin tokens only)
@@ -84,9 +83,11 @@ class ApiService {
     const fetchPromise = (async () => {
       try {
         const response = await fetch(url, config);
+        tabSession.assert(generation);
         
         if (!response.ok) {
           const errorText = await response.text().catch(() => '');
+          tabSession.assert(generation);
           // If token is invalid, clear it (but only if it's actually an auth error, not a user not found error)
           if (!isAuthEndpoint && (response.status === 401 || response.status === 403)) {
             // Only clear tokens if the error message indicates authentication failure
@@ -97,6 +98,7 @@ class ApiService {
               console.log('[API] Clearing tokens due to auth error:', errorText);
               localStorage.removeItem('authToken');
               localStorage.removeItem('adminToken');
+              tabSession.bind();
             } else {
               console.log('[API] Not clearing tokens - error is not auth-related:', errorText);
             }
@@ -114,7 +116,9 @@ class ApiService {
           throw new Error(message);
         }
         
-        return await response.json();
+        const result = await response.json();
+        tabSession.assert(generation);
+        return result;
       } finally {
         // Clean up pending request
         const cur = this.pending.get(dedupeKey);
@@ -718,7 +722,7 @@ class ApiService {
 
   // Returns { blob, filename } so the caller can trigger a download
   async exportActivityLog(params = {}) {
-    const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+    const { staff: token, generation } = tabSession.snapshot();
     const response = await fetch(`${this.baseURL}/admin/activity-log/export.csv${toQuery(params)}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: 'include',
@@ -733,8 +737,10 @@ class ApiService {
     }
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = /filename="?([^";]+)"?/.exec(disposition);
+    const blob = await response.blob();
+    tabSession.assert(generation);
     return {
-      blob: await response.blob(),
+      blob,
       filename: match ? match[1] : `lifemap-activity-log-${new Date().toISOString().slice(0, 10)}.csv`,
     };
   }
@@ -744,7 +750,7 @@ class ApiService {
   }
 
   async downloadActivityLogArchive(day) {
-    const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+    const { staff: token, generation } = tabSession.snapshot();
     const response = await fetch(`${this.baseURL}/admin/activity-log/archives/${encodeURIComponent(day)}.csv`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: 'include',
@@ -757,8 +763,10 @@ class ApiService {
       } catch { /* keep default */ }
       throw new Error(message);
     }
+    const blob = await response.blob();
+    tabSession.assert(generation);
     return {
-      blob: await response.blob(),
+      blob,
       filename: `lifemap-activity-log-${day}.csv`,
     };
   }

@@ -1,3 +1,4 @@
+import { profileAssumptions, setPlanAssumptions } from '@/lib/planAssumptions.js';
 import React, { useEffect, useState } from 'react';
 import PageHeader from '@/components/PageHeader.jsx';
 import { useLifeSheetStore } from '@/store/enhanced-store';
@@ -25,81 +26,41 @@ const fromPercent = (value) => {
   return Number.isFinite(parsed) ? parsed / 100 : '';
 };
 
-const asRate = (value, fallback) => {
-  const n = parseFloat(value);
-  if (!Number.isFinite(n)) return fallback;
-  return n > 1 ? n / 100 : n;
-};
-
 export default function GrowthAssumptionsPage() {
-  const { lifeSheet, setMainInputs } = useLifeSheetStore();
   const { user, isAuthenticated } = useAuth();
+  const userId = isAuthenticated ? user?.id : null;
+  return <GrowthForm key={userId || 'guest'} userId={userId} />;
+}
+
+function GrowthForm({ userId }) {
+  const setMainInputs = useLifeSheetStore(state => state.setMainInputs);
+  const active = React.useRef(true);
   const [values, setValues] = useState(DEFAULTS);
   const [isSaving, setIsSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      let next = { ...DEFAULTS };
-      try {
-        const stored = JSON.parse(localStorage.getItem('quickCalcAssumptions') || '{}');
-        next = {
-          ...next,
-          assetGrowthRate: stored.assetGrowthRate ?? next.assetGrowthRate,
-          incomeGrowthRate: stored.incomeGrowthRate ?? next.incomeGrowthRate,
-          expenseInflationRate: stored.inflationRate ?? next.expenseInflationRate,
-          lifespanYears: stored.lifespanYears ?? (lifeSheet?.lifespanYears || next.lifespanYears),
-          assetEquityGrowthRate: stored.assetEquityGrowthRate ?? next.assetEquityGrowthRate,
-          assetDebtGrowthRate: stored.assetDebtGrowthRate ?? next.assetDebtGrowthRate
-        };
-      } catch (error) {
-        console.warn('Failed to load growth assumptions from localStorage:', error);
-      }
-      if (isAuthenticated && user?.id) {
-        try {
-          const res = await ApiService.getFinancialProfile(user.id);
-          const profile = res?.profile;
-          if (profile) {
-            next = {
-              ...next,
-              assetGrowthRate: asRate(profile.asset_growth_rate, next.assetGrowthRate),
-              incomeGrowthRate: asRate(profile.income_growth_rate, next.incomeGrowthRate),
-              expenseInflationRate: asRate(profile.inflation_rate, next.expenseInflationRate),
-              lifespanYears: profile.lifespan_years ?? next.lifespanYears,
-              assetEquityGrowthRate: asRate(profile.equity_growth_rate, next.assetEquityGrowthRate),
-              assetDebtGrowthRate: asRate(profile.debt_growth_rate, next.assetDebtGrowthRate)
-            };
-          }
-        } catch (error) {
-          console.warn('Failed to load growth assumptions from profile:', error);
-        }
-      }
-      if (!cancelled) setValues(next);
-    };
-    load();
-    return () => { cancelled = true; };
-  }, [lifeSheet, isAuthenticated, user]);
+    active.current = true;
+    if (userId) {
+      ApiService.getFinancialProfile(userId).then(res => {
+        if (!active.current) return;
+        const assumptions = profileAssumptions(res?.profile, DEFAULTS);
+        setPlanAssumptions(userId, false, assumptions);
+        setValues({ ...assumptions, expenseInflationRate: assumptions.inflationRate });
+        setLoaded(true);
+      }).catch(() => {
+        if (active.current) toast.error('Could not load your rates. Reload this page to try again.');
+      });
+    }
+    return () => { active.current = false; };
+  }, [userId]);
 
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      const payload = {
-        inflationRate: values.expenseInflationRate,
-        assetGrowthRate: values.assetGrowthRate,
-        incomeGrowthRate: values.incomeGrowthRate,
-        lifespanYears: values.lifespanYears,
-        assetEquityGrowthRate: values.assetEquityGrowthRate,
-        assetDebtGrowthRate: values.assetDebtGrowthRate
-      };
-      localStorage.setItem('quickCalcAssumptions', JSON.stringify(payload));
-      setMainInputs({
-        g_income: values.incomeGrowthRate,
-        r_assets: values.assetGrowthRate
-      }, { origin: 'user' });
-      window.dispatchEvent(new Event('quickCalcAssumptionsUpdated'));
-
-      if (isAuthenticated && user?.id) {
-        const res = await ApiService.getFinancialProfile(user.id).catch(() => null);
+      if (userId) {
+        const res = await ApiService.getFinancialProfile(userId);
+        if (!active.current) return;
         const body = {
           asset_growth_rate: values.assetGrowthRate,
           income_growth_rate: values.incomeGrowthRate,
@@ -110,6 +71,13 @@ export default function GrowthAssumptionsPage() {
         };
         if (res?.profile?.id) await ApiService.updateFinancialProfile(res.profile.id, body);
         else await ApiService.createFinancialProfile({ age: 30, ...body });
+        if (!active.current) return;
+        const assumptions = profileAssumptions({ age: res?.profile?.age ?? 30, ...body }, DEFAULTS);
+        setPlanAssumptions(userId, false, assumptions);
+        setMainInputs({
+          g_income: assumptions.incomeGrowthRate,
+          r_assets: assumptions.assetGrowthRate
+        }, { origin: 'user' });
         toast.success('Assumptions saved');
       }
     } catch (error) {
@@ -132,8 +100,8 @@ export default function GrowthAssumptionsPage() {
           <div className="lm-reghead">
             <h3>Long-run starting rates</h3>
             <div className="r">
-              <button type="button" className="lm-ghost primary" onClick={handleSave} disabled={isSaving}>
-                {isSaving ? 'Saving…' : 'Save assumptions'}
+              <button type="button" className="lm-ghost primary" onClick={handleSave} disabled={!loaded || isSaving}>
+                {!userId ? 'Sign in to save' : isSaving ? 'Saving…' : 'Save assumptions'}
               </button>
             </div>
           </div>

@@ -1,11 +1,13 @@
 import { warnExpiredSave } from '../lib/sessionNotice.js'
+import { tabSession } from '../lib/tabSession.js'
 
 export function createApi(base, clientId, preview = false) {
   // Only send the role's own token. Discard responses from superseded sessions.
-  const token = () => (preview ? null : localStorage.getItem(clientId ? 'adminToken' : 'authToken'))
-  const session = token()
+  const scope = tabSession?.scope
   return async function api(path = '', method = 'GET', data) {
-    if (!preview && (!session || token() !== session))
+    const ticket = preview ? null : tabSession.snapshot()
+    const session = clientId ? ticket?.staff : ticket?.client
+    if (!preview && (!session || tabSession.scope !== scope))
       throw new Error('Please reopen the plan after signing in.')
     const url = new URL(base + (clientId ? '/admin' : '') + '/loan-workspace' + path, location.origin)
     if (clientId) url.searchParams.set('userId', clientId)
@@ -27,13 +29,15 @@ export function createApi(base, clientId, preview = false) {
       config.body = JSON.stringify(data)
     }
     const response = await fetch(url, config)
-    if (token() !== session) throw new Error('Session changed. Reload this plan.')
+    if (ticket) tabSession.assert(ticket.generation)
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
       if (session) warnExpiredSave(method, response.status, error.error)
       throw new Error(error.error || error.message || 'Request failed. Please refresh and try again.')
     }
-    if (response.headers.get('content-type')?.startsWith('image/')) return response.blob()
-    return response.status === 204 ? null : response.json()
+    const result = response.headers.get('content-type')?.startsWith('image/')
+      ? await response.blob() : response.status === 204 ? null : await response.json()
+    if (ticket) tabSession.assert(ticket.generation)
+    return result
   }
 }
