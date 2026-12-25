@@ -1,40 +1,36 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import ApiService from '../services/api';
-import Shell from './Shell';
-import MockupHost from './MockupHost';
+import BoxApp from './box/BoxApp';
 import { AdminUserProvider } from '../contexts/AdminUserContext';
-import AdminInsurancePage from '../pages/AdminInsurancePage';
-import ProfilePage from '../pages/ProfilePage';
-import ErrorBoundary from './ErrorBoundary';
+import { pageFromPath } from '../lib/boxNav';
 
-const PAGE_BY_SECTION = {
-  dashboard: 'fp',
-  assets: 'assets',
-  'work-assets': 'work',
-  goals: 'goals',
-  loans: 'loans',
-  expenses: 'expenses',
+const SECTION_PATH = {
+  dashboard: '/',
+  assets: '/assets',
+  'work-assets': '/work-assets',
+  goals: '/goals',
+  loans: '/loans',
+  expenses: '/expenses',
+  insurance: '/insurance',
+  profile: '/profile',
+  assumptions: '/growth-assumptions',
+  privacy: '/privacy-data',
 };
 
 function sectionFromPath(path) {
-  const clean = String(path || '').split('?')[0];
-  if (clean === '/' || clean === '') return 'dashboard';
-  if (clean === '/assets') return 'assets';
-  if (clean === '/work-assets') return 'work-assets';
-  if (clean === '/goals') return 'goals';
-  if (clean === '/loans') return 'loans';
-  if (clean === '/expenses') return 'expenses';
-  if (clean === '/insurance') return 'insurance';
-  if (clean === '/profile') return 'profile';
-  return null;
+  const page = pageFromPath(path);
+  if (page === 'fp') return 'dashboard';
+  if (page === 'work') return 'work-assets';
+  if (page === 'assumptions') return 'assumptions';
+  if (page === 'privacy') return 'privacy';
+  return page;
 }
 
 export default function ClientPlanView({ clientId, clientName, onBack, onClientUpdated }) {
   const [activeSection, setActiveSection] = useState('dashboard');
   const { admin, adminLogout } = useAuth();
 
-  // Audit trail: staff opened this client's plan (the server de-duplicates repeat views)
   useEffect(() => {
     if (!clientId) return;
     ApiService.logPlanView({ clientId }).catch(() => { /* logging must never block viewing */ });
@@ -44,6 +40,8 @@ export default function ClientPlanView({ clientId, clientName, onBack, onClientU
     await adminLogout();
     window.location.href = '/';
   };
+
+  const path = SECTION_PATH[activeSection] || '/';
 
   return (
     <AdminUserProvider userId={clientId} clientName={clientName} onClientUpdated={onClientUpdated}>
@@ -56,36 +54,15 @@ export default function ClientPlanView({ clientId, clientName, onBack, onClientU
             <button type="button" className="lm-btn" onClick={handleLogout}>Logout</button>
           </span>
         </div>
-        {activeSection === 'insurance' || activeSection === 'profile' ? (
-          <div className="lm-admin-plan-insurance">
-            <Shell
-              adminMode
-              activeSection={activeSection}
-              onSectionChange={setActiveSection}
-              adminUserName={admin?.name || admin?.username}
-              userName={clientName}
-              onBack={onBack}
-            >
-              {activeSection === 'insurance' ? (
-                <AdminInsurancePage />
-              ) : (
-                <ErrorBoundary>
-                  <ProfilePage />
-                </ErrorBoundary>
-              )}
-            </Shell>
-          </div>
-        ) : (
-          <MockupHost
-            page={PAGE_BY_SECTION[activeSection]}
-            accountLabel={clientName}
-            onNavigate={(path) => {
-              const next = sectionFromPath(path);
-              if (next) setActiveSection(next);
-            }}
-            onExit={onBack}
-          />
-        )}
+        <BoxApp
+          pageKey={pageFromPath(path)}
+          accountLabel={clientName}
+          onNavigate={(nextPath) => {
+            const next = sectionFromPath(nextPath);
+            if (next) setActiveSection(next);
+          }}
+          onExit={onBack}
+        />
       </div>
     </AdminUserProvider>
   );

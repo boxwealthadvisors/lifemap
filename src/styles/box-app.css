@@ -1,0 +1,181 @@
+.box-root {
+  height: 100vh;
+  height: 100dvh;
+  color: var(--text);
+  font-family: "Segoe UI", Inter, system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  background: radial-gradient(1200px 500px at 100% -10%, rgba(117, 207, 194, .10), transparent 60%),
+    radial-gradient(900px 420px at 0% 110%, rgba(0, 60, 165, .05), transparent 60%),
+    var(--bg);
+}
+
+.box-root *,
+.box-root *::before,
+.box-root *::after {
+  box-sizing: border-box;
+}
+
+.box-root button,
+.box-root input,
+.box-root select,
+.box-root textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.box-root a {
+  color: inherit;
+}
+
+.box-root .btn:disabled,
+.box-root .btn.pri:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.box-root .side .nav a,
+.box-root .side .nav a span {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.box-root .side .nav a svg {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.box-root .side .nav a:hover,
+.box-root .side .nav a:hover span,
+.box-root .side .nav a.on,
+.box-root .side .nav a.on span {
+  color: #fff;
+}
+
+.box-root .side .nav a.on svg {
+  color: var(--teal2);
+}
+
+.box-root .side .nav h6 {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.box-root .side-foot {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.box-legacy .lm-body,
+.box-legacy .lm-card {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  padding: 0;
+}
+
+.box-legacy h1,
+.box-legacy .lm-ph h1 {
+  font-family: var(--serif);
+}
+
+.box-profile-edit .lm-ph {
+  display: none;
+}
+
+.box-asm-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.box-privacy-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+}
+
+.box-privacy-side {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+
+@media (max-width: 1180px) {
+  .box-asm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .box-asm-grid,
+  .box-privacy-grid,
+  .box-privacy-side {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+  }
+}
+
+.box-root.simple .adv-only {
+  display: none !important;
+}
+
+.box-root.dark {
+  --bg: #0d1730;
+  --card: #132044;
+  --line: #24365f;
+  --line2: #1c2c52;
+  --text: #e8eef8;
+  --muted: #b7c3d6;
+  --ink: #f4f7fc;
+  background: #0d1730;
+  color: var(--text);
+}
+
+.box-root.dark .top,
+.box-root.dark .card,
+.box-root.dark .kpis,
+.box-root.dark .modal,
+.box-root.dark .user,
+.box-root.dark .seg,
+.box-root.dark .btn,
+.box-root.dark .inp,
+.box-root.dark .sel,
+.box-root.dark .f input,
+.box-root.dark .f select,
+.box-root.dark .f textarea,
+.box-root.dark .menu {
+  background: #132044;
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.box-root.dark .kpi .v,
+.box-root.dark .head h1,
+.box-root.dark .top h2,
+.box-root.dark .card h3,
+.box-root.dark .mh h3 {
+  color: #f4f7fc;
+}
+
+.box-root.dark .t th,
+.box-root.dark .t tfoot td,
+.box-root.dark .subtabs {
+  background: #102044;
+  color: #c5d0e2;
+}
+
+.box-root.dark .empty {
+  background: #102044;
+  border-color: #2a3d68;
+}
+
+.lm-admin-plan .box-root {
+  height: calc(100dvh - 48px);
+}
+
+@media (max-width: 860px) {
+  .box-root .side .nav a,
+  .box-root .side .nav a span {
+    display: block;
+    color: rgba(255, 255, 255, 0.8);
+  }
+  .box-root .side .nav a {
+    display: flex;
+  }
+}
