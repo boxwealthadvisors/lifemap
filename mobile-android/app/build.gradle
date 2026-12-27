@@ -1,0 +1,104 @@
+plugins {
+  id 'com.android.application'
+}
+
+def lifemapHome = System.getProperty('user.home')
+def debugKey = file("${lifemapHome}/Downloads/LifeMap-Android-QA/local-debug.jks")
+
+android {
+  namespace 'finance.lifemap.pocket'
+  compileSdk 35
+
+  defaultConfig {
+    minSdk 26
+    targetSdk 35
+    versionCode 8
+    versionName '0.8'
+  }
+
+  flavorDimensions 'channel'
+  productFlavors {
+    preview {
+      dimension 'channel'
+      applicationId 'finance.lifemap.pocket.debug'
+      resValue 'string', 'app_name', 'LifeMap'
+      buildConfigField 'boolean', 'QA', 'false'
+      buildConfigField 'String', 'API_ORIGIN', '"https://lifemaps-backend-yzb6.onrender.com"'
+      buildConfigField 'String', 'WEB_HOST', '"lifemap.finance"'
+    }
+    qa {
+      dimension 'channel'
+      applicationId 'finance.lifemap.pocket.qa'
+      resValue 'string', 'app_name', 'LifeMap QA'
+      buildConfigField 'boolean', 'QA', 'true'
+      buildConfigField 'String', 'API_ORIGIN', '"http://127.0.0.1:4410"'
+      buildConfigField 'String', 'WEB_HOST', '"qa.lifemap.local"'
+    }
+  }
+
+  signingConfigs {
+    debug {
+      storeFile debugKey
+      storePassword 'android'
+      keyAlias 'androiddebugkey'
+      keyPassword 'android'
+    }
+  }
+
+  buildTypes {
+    debug {
+      signingConfig signingConfigs.debug
+      minifyEnabled false
+    }
+    release {
+      signingConfig signingConfigs.debug
+      minifyEnabled false
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_11
+    targetCompatibility JavaVersion.VERSION_11
+  }
+
+  buildFeatures {
+    buildConfig true
+  }
+
+  sourceSets {
+    main {
+      manifest.srcFile '../AndroidManifest.xml'
+      java.srcDirs = ['../']
+      java.exclude 'DebugSign.java'
+      java.exclude '**/build/**'
+      java.exclude '**/out/**'
+      res.srcDirs = ['../res']
+    }
+    preview {
+      assets.srcDirs = ['../out/web']
+    }
+    qa {
+      res.srcDirs = ['../qa/res']
+      assets.srcDirs = ['../out/web-qa']
+    }
+  }
+}
+
+dependencies {
+  implementation 'androidx.credentials:credentials:1.6.0'
+  implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+  implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
+}
+
+tasks.register('copyLauncherMark', Copy) {
+  from '../../src/assets/box-logo-mark.png'
+  into '../res/drawable'
+  rename { 'mark.png' }
+}
+preBuild.dependsOn copyLauncherMark
+
+tasks.configureEach { task ->
+  if (task.name.startsWith('merge') && task.name.endsWith('Assets')) {
+    task.outputs.upToDateWhen { false }
+  }
+}

@@ -319,6 +319,28 @@ const STATEMENTS = [
     )`,
   `CREATE INDEX IF NOT EXISTS idx_activity_log_archive_day ON activity_log_archive(day DESC)`,
   `COMMENT ON TABLE activity_log_archive IS 'Daily CSV snapshots of activity_log for 180-day / 1-year retention. Pruned after LOG_ARCHIVE_RETENTION_DAYS (default 400).'`,
+  `ALTER TABLE public."user" ADD COLUMN IF NOT EXISTS password_login BOOLEAN DEFAULT TRUE`,
+  `CREATE TABLE IF NOT EXISTS google_identity (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE,
+      provider VARCHAR(20) NOT NULL DEFAULT 'google',
+      subject VARCHAR(255) NOT NULL,
+      email VARCHAR(255) NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW(),
+      disconnected_at TIMESTAMP,
+      UNIQUE (provider, subject),
+      UNIQUE (user_id, provider)
+    )`,
+  `ALTER TABLE google_identity ADD COLUMN IF NOT EXISTS disconnected_at TIMESTAMP`,
+  `CREATE TABLE IF NOT EXISTS google_auth_nonce (
+      nonce_hash VARCHAR(64) PRIMARY KEY,
+      expires_at TIMESTAMP NOT NULL,
+      consumed_at TIMESTAMP
+    )`,
+  `CREATE TABLE IF NOT EXISTS google_token_use (
+      token_hash VARCHAR(64) PRIMARY KEY,
+      expires_at TIMESTAMP NOT NULL
+    )`,
 ]
 
 export async function ensureLifemapMockupSchema(pool) {

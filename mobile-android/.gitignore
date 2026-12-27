@@ -2,4 +2,8 @@ out/
 *.jks
 *.apk
 *.keystore
-
+.gradle/
+build/
+app/build/
+local.properties
+res/drawable/mark.png

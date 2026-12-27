@@ -14,6 +14,7 @@ import { paymentsPerYear } from '../../../shared/finance/planLoan.js'
 import { percentInput, percentOf, RATE_HELP, toFraction, unclearFraction } from '../../../shared/finance/rates.js'
 import BoxIcon from '../../components/box/BoxIcons'
 import ProfilePage from '../ProfilePage'
+import GoogleAccountLink from '../../components/GoogleAccountLink'
 import {
   PRIVACY_CONTACT_FALLBACK,
   PRIVACY_CONTACT_NAME_FALLBACK,
@@ -602,6 +603,10 @@ export function PrivacyBoxPage() {
                 </div>
               </form>
             )}
+          </div>
+          <div className="card">
+            <h3>Google sign-in</h3>
+            <GoogleAccountLink canUseAccount={canUseAccount} email={user?.email || ''} />
           </div>
           <div className="card">
             <h3>Sessions</h3>

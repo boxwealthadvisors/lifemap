@@ -16,7 +16,7 @@ export function passwordProblem(value) {
 
 export const PRIVACY_CONTACT_FALLBACK = 'arunwealthmanagement@gmail.com';
 export const PRIVACY_CONTACT_NAME_FALLBACK = 'Arun Mandal';
-export const PRIVACY_NOTICE_VERSION_FALLBACK = 'v1.1-2026-11-18';
+export const PRIVACY_NOTICE_VERSION_FALLBACK = 'v1.2-2026-12-27';
 
 export function formatDate(value) {
   if (!value) return '—';

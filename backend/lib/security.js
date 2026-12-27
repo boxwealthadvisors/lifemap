@@ -4,7 +4,7 @@ import { escapeHtml } from './notify.js'
 import pool from '../config/database.js'
 import { sendMail } from './mailer.js'
 
-export const PRIVACY_NOTICE_VERSION = 'v1.1-2026-11-18'
+export const PRIVACY_NOTICE_VERSION = 'v1.2-2026-12-27'
 // Treat the public app origin as configuration, never derive emailed links from a request.
 export function publicAppOrigin({ APP_BASE_URL, CORS_ORIGIN, NODE_ENV, RENDER }) {
   const production = NODE_ENV === 'production' || RENDER === 'true'
@@ -397,9 +397,23 @@ export async function resetPasswordWithToken(token, password) {
       [row.id]
     )
     if (!claimed.rows.length) return null
+    let clientPasswordSql = `UPDATE "user" SET password_hash = $1, failed_attempts = 0,
+           locked_until = NULL, updated_at = NOW() WHERE id = $2`
+    if (row.role === 'client') {
+      const column = await db.query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'user' AND column_name = 'password_login'`
+      )
+      if (column.rows.length) {
+        clientPasswordSql = `UPDATE "user" SET password_hash = $1, password_login = TRUE, failed_attempts = 0,
+           locked_until = NULL, updated_at = NOW() WHERE id = $2`
+      }
+    }
     await db.query(
-      `UPDATE ${ROLE_TABLE[row.role]} SET password_hash = $1, failed_attempts = 0,
-       locked_until = NULL, updated_at = NOW() WHERE id = $2`,
+      row.role === 'client'
+        ? clientPasswordSql
+        : `UPDATE ${ROLE_TABLE[row.role]} SET password_hash = $1, failed_attempts = 0,
+           locked_until = NULL, updated_at = NOW() WHERE id = $2`,
       [passwordHash, row.subject_id]
     )
     await revokeAllSessions(row.role, row.subject_id, db)

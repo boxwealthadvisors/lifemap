@@ -16,13 +16,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public final class MainActivity extends Activity {
-  private static final String HOST="lifemap.finance";
+  private static final String HOST=BuildConfig.WEB_HOST;
   private static final int MIN_WEBVIEW=100, SAVE_FILE=7;
   private FrameLayout frame;
   private WebView web;
   private WebView reader; // Privacy notice or terms opened over a form
   private LinearLayout readerBox;
   private SessionVault vault;
+  private GoogleAuth google;
   private volatile float fontScale=1;
   private String pendingText;
 
@@ -30,7 +31,7 @@ public final class MainActivity extends Activity {
     return "https".equals(u.getScheme()) && HOST.equals(u.getEncodedAuthority());
   }
   private static boolean api(Uri u) {
-    return (u.getScheme()+"://"+u.getEncodedAuthority()).equals(Config.API_ORIGIN) && u.getPath()!=null && u.getPath().startsWith("/api/");
+    return (u.getScheme()+"://"+u.getEncodedAuthority()).equals(BuildConfig.API_ORIGIN) && u.getPath()!=null && u.getPath().startsWith("/api/");
   }
   private static WebResourceResponse missing(){
     return new WebResourceResponse("text/plain","utf-8",404,"Unavailable",
@@ -55,7 +56,7 @@ public final class MainActivity extends Activity {
         file.endsWith(".html")?"text/html":MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(file));
       if(type==null)return missing();
       Map<String,String> h=new HashMap<>();
-      h.put("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src "+Config.API_ORIGIN+"; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
+      h.put("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src "+BuildConfig.API_ORIGIN+"; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
       h.put("Cache-Control","no-store");
       h.put("X-Content-Type-Options","nosniff");
       h.put("Referrer-Policy","no-referrer");
@@ -79,6 +80,16 @@ public final class MainActivity extends Activity {
     @JavascriptInterface public String read(){return vault.readAll();}
     @JavascriptInterface public boolean write(String name,String value){return vault.write(name,value);}
     @JavascriptInterface public float fontScale(){return fontScale;}
+    @JavascriptInterface public boolean qa(){return BuildConfig.QA;}
+    @JavascriptInterface public void googleSignIn(String nonce,String clientId){
+      runOnUiThread(()->google.start(nonce,clientId,(credential,error)->{
+        if(web==null) return;
+        String payload=credential!=null
+          ? "{credential:"+org.json.JSONObject.quote(credential)+"}"
+          : "{error:"+org.json.JSONObject.quote(error==null?"Google sign-in was cancelled":error)+"}";
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('lifemap-google',{detail:"+payload+"}))",null);
+      }));
+    }
     @JavascriptInterface public void saveFile(String name,String type,String text){
       if(name==null || text==null || text.length()>8_000_000) return;
       runOnUiThread(()->{
@@ -109,8 +120,9 @@ public final class MainActivity extends Activity {
 
   @Override protected void onCreate(Bundle state) {
     super.onCreate(state);
-    if(!Config.QA) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    if(!BuildConfig.QA) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     vault=new SessionVault(this);
+    google=new GoogleAuth(this);
     frame=new FrameLayout(this);
     frame.setBackgroundColor(0xff092758);
     if(Build.VERSION.SDK_INT>=30){
@@ -176,7 +188,7 @@ public final class MainActivity extends Activity {
     v.getSettings().setTextZoom(Math.round(fontScale*100));
   }
   private void startWeb(Bundle state){
-    WebView.setWebContentsDebuggingEnabled(Config.QA); // developer Android images turn it on by default
+    WebView.setWebContentsDebuggingEnabled(BuildConfig.QA); // developer Android images turn it on by default
     web=newWebView();
     web.addJavascriptInterface(new Bridge(),"LifeMapNative");
     web.getSettings().setSupportMultipleWindows(true);
@@ -236,5 +248,5 @@ public final class MainActivity extends Activity {
     });
   }
   @Override public void onBackPressed(){back();}
-  @Override protected void onDestroy(){closeReader();if(web!=null)web.destroy();super.onDestroy();}
+  @Override protected void onDestroy(){if(google!=null)google.cancel("Google sign-in was cancelled");closeReader();if(web!=null)web.destroy();super.onDestroy();}
 }

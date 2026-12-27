@@ -21,25 +21,25 @@ const headers = frontendHeaders(directory, 'https://api.example.invalid/api')
 test('the shell has no inline scripts, accepts only the configured API and cannot be framed', () => {
   const shell = headers('index.html')
   const csp = shell['Content-Security-Policy']
-  assert.match(csp, /script-src 'self';/)
-  assert.match(csp, /connect-src https:\/\/api\.example\.invalid;/)
+  assert.match(csp, /script-src 'self' https:\/\/accounts\.google\.com\/gsi\/client;/)
+  assert.match(csp, /connect-src https:\/\/api\.example\.invalid https:\/\/accounts\.google\.com\/gsi\/;/)
   assert.match(csp, /frame-ancestors 'none'$/)
-  assert.match(csp, /frame-src 'self';/)
+  assert.match(csp, /frame-src 'self' https:\/\/accounts\.google\.com\/gsi\/;/)
   assert.match(csp, /form-action 'none';/)
   assert.equal(shell['X-Frame-Options'], 'DENY')
-  assert.equal(shell['Referrer-Policy'], 'no-referrer')
+  assert.equal(shell['Referrer-Policy'], 'strict-origin-when-cross-origin')
   assert.equal(shell['Cache-Control'], 'no-store')
   assert.equal(shell['X-Content-Type-Options'], 'nosniff')
   assert.match(shell['Strict-Transport-Security'], /max-age=31536000/)
-  assert.equal(shell['Cross-Origin-Opener-Policy'], 'same-origin')
+  assert.equal(shell['Cross-Origin-Opener-Policy'], 'same-origin-allow-popups')
 })
 
 test('the API origin accepts relative deployments and local development but no insecure remote hosts or wildcards', () => {
   for (const url of ['/api', undefined]) {
-    assert.match(frontendHeaders(directory, url)('index.html')['Content-Security-Policy'], /connect-src 'self';/)
+    assert.match(frontendHeaders(directory, url)('index.html')['Content-Security-Policy'], /connect-src 'self' https:\/\/accounts\.google\.com\/gsi\/;/)
   }
   assert.match(frontendHeaders(directory, 'http://127.0.0.1:1234/api')('index.html')['Content-Security-Policy'],
-    /connect-src http:\/\/127\.0\.0\.1:1234;/)
+    /connect-src http:\/\/127\.0\.0\.1:1234 https:\/\/accounts\.google\.com\/gsi\/;/)
   for (const bad of ['http://example.invalid', 'https://*.example.invalid', '//example.invalid', 'https://data@example.invalid']) {
     assert.throws(() => frontendHeaders(directory, bad))
   }

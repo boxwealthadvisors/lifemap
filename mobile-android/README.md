@@ -1,21 +1,23 @@
-# LifeMap Android preview (v0.7)
+# LifeMap Android preview (v0.8)
 
-A small native shell (`MainActivity.java`, `SessionVault.java`) that serves the bundled LifeMap web app. `build-web.mjs` adds the phone layout (`Pocket.jsx`, `PocketChart.jsx`, `pocket.css`) and native hooks at build time. Each replacement must match the web source exactly once, so the build fails if the web app changes underneath it.
+A small native shell (`MainActivity.java`, `SessionVault.java`, `GoogleAuth.java`) that serves the bundled LifeMap web app. `build-web.mjs` adds the phone layout (`Pocket.jsx`, `PocketChart.jsx`, `pocket.css`) and native hooks at build time. Each replacement must match the web source exactly once, so the build fails if the web app changes underneath it.
 
 ## Build
 
 From the repository root, PowerShell 7.3+, npm dependencies installed:
 
-    .\mobile-android\build.ps1        # LifeMap-0.7-debug.apk, uses the public HTTPS API
-    .\mobile-android\build.ps1 -Qa    # LifeMap-0.7-emulator-qa.apk, local synthetic backend only
+    .\mobile-android\build.ps1        # LifeMap-0.8-debug.apk, uses the public HTTPS API
+    .\mobile-android\build.ps1 -Qa    # LifeMap-0.8-emulator-qa.apk, local synthetic backend only
 
-Outputs go to Downloads/LifeMap-Android-QA. Needs Android Studio's JBR and D8, SDK platform 35 and build-tools 35.0.0 in that folder's `sdk`, and cached apksig 7.4.2. The debug key there is for testing only. A store release needs its own signing key and standard Gradle tooling.
+The Android project is Gradle (`mobile-android/settings.gradle`) so it can use the official Credential Manager and Google ID libraries. Outputs go to Downloads/LifeMap-Android-QA. Needs Android Studio's JBR, SDK platform 35 and build-tools 35.0.0 in that folder's `sdk`, and Gradle 8.10. The debug key there is for testing only. A store release needs its own signing key.
 
-The QA build is a separate package (`finance.lifemap.pocket.qa`, "LifeMap QA") that allows web debugging, screenshots and cleartext to 127.0.0.1. Never share it as the app.
+The QA build is a separate package (`finance.lifemap.pocket.qa`, "LifeMap QA") that allows web debugging, screenshots and cleartext to 127.0.0.1. Its WebView origin is `https://qa.lifemap.local`, not the live site. Never share it as the app.
 
 ## Session storage
 
 Sign-in tokens are encrypted with an Android Keystore key and never written to web storage. v0.2 tokens are moved once and erased. The app needs System WebView 100+ and shows an update screen otherwise.
+
+Google sign-in never runs inside the WebView. The native button uses Android Credential Manager and `com.google.android.libraries.identity.googleid`. The ID token audience is the web/server client ID. Android OAuth clients are registered in Google Auth Platform by package name and signing-certificate SHA-1. Custom URI scheme redirects are not used. Cancel, missing account, or Play services errors fall back to email and password. Preview APKs keep the v0.7 debug signer so upgrades keep the same package and certificate. A Play release still needs its own signing key, Play App Signing SHA-1/SHA-256, and matching Android OAuth clients.
 
 ## Test
 

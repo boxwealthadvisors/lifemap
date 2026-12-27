@@ -13,6 +13,14 @@ export function assertDeployment(env) {
   }
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('TLS checks must be enabled')
   if (!env.RESEND_API_KEY && !env.SMTP_HOST) throw new Error('Configure secure email delivery')
+  if (env.GOOGLE_SIGNIN_TEST === 'true' || env.GOOGLE_SIGNIN_TEST === '1') {
+    throw new Error('GOOGLE_SIGNIN_TEST cannot be set in production')
+  }
+  if (env.GOOGLE_SIGNIN_ENABLED === 'true' || env.GOOGLE_SIGNIN_ENABLED === '1') {
+    if (!/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(String(env.GOOGLE_CLIENT_ID_WEB || '').trim())) {
+      throw new Error('GOOGLE_CLIENT_ID_WEB is required when Google sign-in is enabled')
+    }
+  }
 }
 
 export function databaseConfig(env) {
@@ -92,4 +100,12 @@ export async function checkSecuritySchema(db) {
     'SELECT user_id, key, request_hash, response FROM plan_change LIMIT 0',
     'SELECT user_id, kind, saved_total, listed_total FROM asset_total_event LIMIT 0',
   ]) await db.query(statement)
+  if (process.env.GOOGLE_SIGNIN_ENABLED === 'true' || process.env.GOOGLE_SIGNIN_ENABLED === '1') {
+    for (const statement of [
+      'SELECT password_login FROM public."user" LIMIT 0',
+      'SELECT user_id, provider, subject, email, disconnected_at FROM google_identity LIMIT 0',
+      'SELECT nonce_hash, expires_at, consumed_at FROM google_auth_nonce LIMIT 0',
+      'SELECT token_hash, expires_at FROM google_token_use LIMIT 0',
+    ]) await db.query(statement)
+  }
 }

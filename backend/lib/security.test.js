@@ -24,7 +24,7 @@ before(async () => {
     CREATE TABLE "user" (id serial primary key, email text unique, name text, password_hash text,
       admin_id int, session_version int default 1, created_at timestamp, updated_at timestamp,
       consent_version text, consent_at timestamp, deleted_at timestamp, failed_attempts int default 0,
-      locked_until timestamp, last_login_at timestamp);
+      locked_until timestamp, last_login_at timestamp, password_login boolean default true);
     CREATE TABLE admin (LIKE "user" INCLUDING DEFAULTS, username text, is_active bool default true,
       totp_secret text, totp_pending_secret text);
     CREATE TABLE super_admin (LIKE admin INCLUDING DEFAULTS);

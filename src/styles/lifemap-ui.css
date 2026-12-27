@@ -1060,6 +1060,8 @@
 .lm-modal {
   width: 100%;
   max-width: 420px;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
   background: #fff;
   color: var(--lm-ink);
   border: 1px solid var(--lm-line);

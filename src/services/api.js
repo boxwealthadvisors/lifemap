@@ -4,7 +4,7 @@ import { tabSession } from '../lib/tabSession.js';
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:10000/api';
 
 // Endpoints that must never send a bearer token
-const AUTH_ENDPOINT_RE = /^\/(otp|login|register|forgot-password|reset-password|login\/verify|login\/resend)$/;
+const AUTH_ENDPOINT_RE = /^\/(otp|login|register|forgot-password|reset-password|login\/verify|login\/resend|google\/config|google\/nonce|google\/signin)$/;
 
 function toQuery(params = {}) {
   const qs = new URLSearchParams();
@@ -170,6 +170,30 @@ class ApiService {
       method: 'POST',
       body: { pendingToken },
     });
+  }
+
+  async googleConfig() {
+    return this.request('/google/config');
+  }
+
+  async googleNonce() {
+    return this.request('/google/nonce', { method: 'POST', body: {} });
+  }
+
+  async googleSignIn(payload) {
+    return this.request('/google/signin', { method: 'POST', body: payload });
+  }
+
+  async googleStatus() {
+    return this.request('/google/status');
+  }
+
+  async googleLink(payload) {
+    return this.request('/google/link', { method: 'POST', body: payload });
+  }
+
+  async googleUnlink(payload) {
+    return this.request('/google/unlink', { method: 'POST', body: payload });
   }
 
   async forgotPassword(emailOrUsername) {

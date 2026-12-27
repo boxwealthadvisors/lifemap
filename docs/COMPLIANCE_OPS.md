@@ -136,7 +136,7 @@ so log timestamps are trustworthy.
 
 ## 7. Privacy Notice / Terms handover
 
-Working notice is version **`v1.1-2026-11-18`** (Arun’s revised draft: DPDP rights, consent, storage location, 18+).
+Working notice is version **`v1.2-2026-12-27`** (Google sign-in identifier, name and email; existing password users re-consent only when they connect Google).
 Grievance contact for now: **Arun Mandal**, `arunwealthmanagement@gmail.com`.
 
 Before treating it as final:

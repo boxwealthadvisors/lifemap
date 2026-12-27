@@ -45,6 +45,7 @@ import {
   MAX_FAILED_ATTEMPTS,
   LOCKOUT_MS,
 } from '../lib/security.js';
+import { disconnectGoogleIdentity, googleAuthSchemaReady } from '../lib/googleAuth.js';
 
 const router = express.Router();
 
@@ -701,10 +702,14 @@ router.post('/change-password', sensitiveLimiter, authenticateToken, [
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), 12);
+    const schema = await googleAuthSchemaReady();
     const changed = await withAuthTransaction(async db => {
       const result = await db.query(
-        `UPDATE "user" SET password_hash = $1, updated_at = NOW()
-         WHERE id = $2 AND deleted_at IS NULL AND COALESCE(session_version,1) = $3 RETURNING id`,
+        schema.password_login
+          ? `UPDATE "user" SET password_hash = $1, password_login = TRUE, updated_at = NOW()
+             WHERE id = $2 AND deleted_at IS NULL AND COALESCE(session_version,1) = $3 RETURNING id`
+          : `UPDATE "user" SET password_hash = $1, updated_at = NOW()
+             WHERE id = $2 AND deleted_at IS NULL AND COALESCE(session_version,1) = $3 RETURNING id`,
         [hashedPassword, user.id, req.user.session_version ?? 1]
       );
       if (!result.rows.length) return false;
@@ -781,8 +786,9 @@ router.post('/sessions/revoke-all', authenticateToken, async (req, res) => {
 
 router.get('/profile', authenticateToken, async (req, res) => {
   try {
+    const schema = await googleAuthSchemaReady();
     const result = await pool.query(
-      `SELECT id, email, name, created_at, consent_version, consent_at, last_login_at
+      `SELECT id, email, name, created_at, consent_version, consent_at, last_login_at${schema.password_login ? ', password_login' : ''}
        FROM "user" WHERE id = $1 AND deleted_at IS NULL`,
       [req.user.id]
     );
@@ -801,6 +807,7 @@ router.get('/profile', authenticateToken, async (req, res) => {
         consent_version: user.consent_version,
         consent_at: user.consent_at,
         last_login_at: user.last_login_at,
+        password_login: schema.password_login ? user.password_login !== false : true,
       },
     });
   } catch (error) {
@@ -818,8 +825,10 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
   try {
     if (validationFailed(req, res)) return;
 
+    const schema = await googleAuthSchemaReady();
     const current = await pool.query(
-      'SELECT id, email, name, password_hash, admin_id FROM "user" WHERE id = $1 AND deleted_at IS NULL',
+      `SELECT id, email, name, password_hash, admin_id${schema.password_login ? ', password_login' : ''}
+       FROM "user" WHERE id = $1 AND deleted_at IS NULL`,
       [req.user.id]
     );
     if (current.rows.length === 0) {
@@ -836,6 +845,11 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
     }
 
     if (emailChanging) {
+      if (schema.password_login && existing.password_login === false) {
+        return res.status(400).json({
+          error: 'Set a LifeMap password from the reset link before changing this email.',
+        });
+      }
       if (!req.body.currentPassword || !req.body.otp) {
         return res.status(400).json({
           error: 'Changing your email requires your current password and a security code',
@@ -880,7 +894,10 @@ router.put('/profile', sensitiveLimiter, authenticateToken, [
         values
       );
       if (!result.rows.length) return null;
-      if (emailChanging) await revokeAllSessions('client', existing.id, db, req.auth.jti);
+      if (emailChanging) {
+        await revokeAllSessions('client', existing.id, db, req.auth.jti);
+        await disconnectGoogleIdentity(existing.id, db);
+      }
       return result.rows[0];
     });
     if (!user) return res.status(401).json({ error: 'Access token expired. Please sign in again.' });

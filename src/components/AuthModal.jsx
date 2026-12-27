@@ -7,6 +7,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import ApiService from '../services/api';
 import { passwordProblem, PASSWORD_HINT } from '../lib/password';
+import GoogleSignInButton from './GoogleSignInButton';
 import { X } from 'lucide-react';
 
 function modeFromTab(tab) {
@@ -21,7 +22,7 @@ const emptyLogin = { identifier: '', password: '' };
 const emptyChallenge = { pendingToken: '', challengeEmail: '', role: '' };
 
 const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }) => {
-  const { login, verifyLogin, resendLoginOtp, register, requestOtp, error, loading, clearError } = useAuth();
+  const { login, verifyLogin, resendLoginOtp, register, googleSignIn, requestOtp, error, loading, clearError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const controlled = isOpen !== undefined;
@@ -242,6 +243,22 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
     }
   };
 
+  const handleGoogle = async ({ credential, nonce, consentAccepted }) => {
+    setLocalError('');
+    try {
+      const response = await googleSignIn({ credential, nonce, consentAccepted });
+      await finishSignIn(response);
+    } catch (err) {
+      if (err.code === 'consent_required') setLocalError('Please accept the Privacy Notice to create an account.');
+      if (err.code === 'google_email_not_authoritative') {
+        setLocalError('This Google email is not a Gmail or Google Workspace address. Sign up with email and a code first, then connect Google.');
+      }
+      if (err.code === 'google_relink_required' || err.code === 'link_required') {
+        setLocalError(err.message);
+      }
+    }
+  };
+
   const handleForgotSubmit = async (e) => {
     e.preventDefault();
     clearError();
@@ -383,6 +400,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
             >
               {loading ? 'Signing in…' : 'Sign in'}
             </Button>
+            <GoogleSignInButton consentAccepted={false} onCredential={handleGoogle} disabled={loading} />
             <p style={centerStyle}>
               New here?{' '}
               <button type="button" className="lm-tlink" onClick={() => switchMode('signup')}>
@@ -614,6 +632,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
                 )}
               </div>
             ) : null}
+            <GoogleSignInButton requireConsent consentAccepted={signupForm.consent === true} onCredential={handleGoogle} disabled={loading || !signupForm.consent} />
             <Button
               type="submit"
               className="lm-btn"

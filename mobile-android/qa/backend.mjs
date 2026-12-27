@@ -13,7 +13,7 @@ const repo = new URL('../../', import.meta.url)
 const depsParent = pathToFileURL(resolve(deps, 'package.json')).href
 for (const key of ['DATABASE_URL', 'DB_HOST', 'RESEND_API_KEY', 'SMTP_HOST', 'OPENAI_API_KEY', 'RENDER', 'LOG_ARCHIVE_WEBHOOK_URL', 'CLASSIFIER_SERVICE_URL']) delete process.env[key]
 Object.assign(process.env, {
-  NODE_ENV: 'test', PORT: String(port), CORS_ORIGIN: 'https://lifemap.finance',
+  NODE_ENV: 'test', PORT: String(port), CORS_ORIGIN: 'https://qa.lifemap.local',
   JWT_SECRET: 'synthetic-qa-only-' + 'x'.repeat(32), ENABLE_EXTERNAL_CLASSIFICATION: 'false', RATE_LIMIT_MAX_REQUESTS: '1000000',
 })
 

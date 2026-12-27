@@ -236,6 +236,24 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const googleSignIn = async (payload) => {
+    try {
+      setError(null);
+      setLoading(true);
+      const response = await ApiService.googleSignIn({
+        credential: payload.credential,
+        nonce: payload.nonce,
+        consentAccepted: payload.consentAccepted === true,
+      });
+      return applySession(response);
+    } catch (error) {
+      setError(error.message);
+      throw error;
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const requestOtp = async (email, purpose = 'signup') => {
     try {
       setError(null);
@@ -420,6 +438,7 @@ export const AuthProvider = ({ children }) => {
     verifyLogin,
     resendLoginOtp,
     register,
+    googleSignIn,
     requestOtp,
     logout,
     updateProfile,

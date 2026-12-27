@@ -29,6 +29,7 @@ import {
   softDeleteEntity,
   validateStrongPassword,
 } from '../lib/security.js';
+import { disconnectGoogleIdentity } from '../lib/googleAuth.js';
 import {
   archiveActivityLogDay,
   getLogArchiveCsv,
@@ -1195,7 +1196,10 @@ router.put('/admin/users/:userId', authenticateAdmin, [
            RETURNING id, email, name, admin_id, last_login_at, created_at, updated_at`,
           values
         );
-        if (result.rows.length && emailChanging) await revokeAllSessions('client', userId, db);
+        if (result.rows.length && emailChanging) {
+          await revokeAllSessions('client', userId, db);
+          await disconnectGoogleIdentity(userId, db);
+        }
         return result.rows[0];
       });
       if (!user) return res.status(409).json({ error: 'Client assignment changed. Refresh and try again.' });
@@ -1271,6 +1275,7 @@ router.delete('/admin/users/:userId', authenticateAdmin, [idParam('userId')], as
         reason,
       }, db);
       await revokeAllSessions('client', userId, db);
+      await disconnectGoogleIdentity(userId, db);
       return result;
     });
     if (!full) return res.status(409).json({ error: 'Client assignment changed. Refresh and try again.' });

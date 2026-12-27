@@ -7,6 +7,7 @@ import { runDailyLogArchive } from './lib/logArchive.js'
 import { authenticateToken } from './middleware/auth.js'
 import { authenticateAdmin } from './middleware/adminAuth.js'
 import authRoutes from './routes/auth.js'
+import googleAuthRoutes from './routes/googleAuth.js'
 import adminRoutes from './routes/admin.js'
 import financialRoutes from './routes/financial.js'
 import adminFinancialRoutes from './routes/adminFinancial.js'
@@ -34,6 +35,7 @@ async function prepareRoutes() {
     app.use('/api/admin/loan-workspace', authenticateAdmin, loans)
   }
   app.use('/api', authRoutes)
+  app.use('/api', googleAuthRoutes)
   app.use('/api/financial', authenticateToken, financialRoutes)
   app.use('/api/admin', adminRoutes)
   app.use('/api/admin/financial', adminFinancialRoutes)
@@ -59,7 +61,10 @@ try {
   console.error('[startup] Database or schema check failed. No requests accepted.')
   process.exit(1)
 }
-const server = app.listen(PORT, () => console.log('[server] API ready'))
+const HOST = process.env.HOST
+const server = HOST
+  ? app.listen(PORT, HOST, () => console.log('[server] API ready'))
+  : app.listen(PORT, () => console.log('[server] API ready'))
 server.headersTimeout = 15000
 server.requestTimeout = 30000
 

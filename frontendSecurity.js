@@ -14,13 +14,17 @@ function apiOrigin(apiUrl) {
 }
 
 function policy(script, connect, frame) {
+  const gis = frame ? '' : ' https://accounts.google.com/gsi/client'
+  const gisFrame = frame ? "'none'" : "'self' https://accounts.google.com/gsi/"
+  const gisConnect = frame ? connect : connect + ' https://accounts.google.com/gsi/'
+  const gisStyle = frame ? "'self' 'unsafe-inline' https://fonts.googleapis.com" : "'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style"
   return [
     "default-src 'none'", "base-uri 'none'", "object-src 'none'", "form-action 'none'",
-    "script-src " + script, "script-src-attr 'none'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "script-src " + script + gis, "script-src-attr 'none'",
+    "style-src " + gisStyle,
     "font-src 'self' https://fonts.gstatic.com",
-    "img-src 'self' data: blob:", "connect-src " + connect,
-    frame ? "frame-src 'none'" : "frame-src 'self'",
+    "img-src 'self' data: blob:", "connect-src " + gisConnect,
+    frame ? "frame-src 'none'" : "frame-src " + gisFrame,
     frame ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
   ].join('; ')
 }
@@ -46,9 +50,9 @@ export function frontendHeaders(directory, apiUrl) {
       'Content-Security-Policy': frame || shellPolicy,
       'X-Frame-Options': frame ? 'SAMEORIGIN' : 'DENY',
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
+      'Referrer-Policy': frame ? 'no-referrer' : 'strict-origin-when-cross-origin',
       'Strict-Transport-Security': 'max-age=31536000',
-      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Opener-Policy': frame ? 'same-origin' : 'same-origin-allow-popups',
       'Cross-Origin-Resource-Policy': 'same-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
       'Cache-Control': file.endsWith('.html') ? 'no-store' : 'no-cache',

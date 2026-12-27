@@ -15,7 +15,7 @@ export default defineConfig({
   },
   server: {
     port: 5174,
-    host: true,
+    host: '127.0.0.1',
     allowedHosts: ['lifemaps-app-tunnel-fphinuky.devinapps.com', 'lifemaps-app-tunnel-vvboy5r1.devinapps.com', 'lifemaps-app-tunnel-vr5btvgd.devinapps.com']
   },
 })

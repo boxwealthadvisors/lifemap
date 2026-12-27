@@ -12,6 +12,7 @@ passwords.csv
 backend/clients/
 .env.*
 !.env.example
+backend/.env.google-local
 *.pem
 *.key
 *.p12
