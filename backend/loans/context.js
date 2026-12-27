@@ -1,4 +1,5 @@
 import { cash, periods } from '../../shared/finance/common.js'
+import { memberWorkEnd } from '../../shared/finance/household.js'
 import { requireLoan } from './access.js'
 
 export const todayInIndia = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date())
@@ -35,7 +36,7 @@ export async function profileContext(db, userId) {
   const annualIncome = sumKnown([
     profile?.current_annual_gross_income,
     ...work.filter(w => active(w.end_age)).map(w => w.amount),
-    ...household.filter(h => active(h?.workTill ?? h?.work_till)).map(h => h?.income),
+    ...household.filter(h => { const { age: own, till } = memberWorkEnd(h, { age, workTill: retirementAge }); return own == null || own <= till }).map(h => h?.income),
   ].map(numberOrNull).filter(n => n != null))
   const costs = await rows(`SELECT id, COALESCE(description,subcategory,category) AS name,
     amount, frequency, expiry::text, start_age, end_age, loan_id,

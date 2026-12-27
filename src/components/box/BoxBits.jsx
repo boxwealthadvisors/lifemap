@@ -168,7 +168,7 @@ export function LineChart({ ages, series, markers, points, yFmt = amt, xFmt }) {
     if (xTicks.some((t) => Math.abs(t.x - x) < tickGap)) return
     xTicks.push({ age, x, i })
   })
-  const fmtX = xFmt || ((age) => (mobile ? String(age) : `Age ${age}`))
+  const fmtX = xFmt || ((age) => (mobile || age > 1900 ? String(age) : `Age ${age}`))
 
   const onMove = (ev) => {
     const svg = ev.currentTarget

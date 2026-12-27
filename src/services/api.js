@@ -103,17 +103,19 @@ class ApiService {
               console.log('[API] Not clearing tokens - error is not auth-related:', errorText);
             }
           }
+          let details = {};
           let message = errorText || `API request failed with status ${response.status}`;
           try {
             const parsed = JSON.parse(errorText);
             message = parsed.error || parsed.message || message;
+            if (parsed.code) details = { code: parsed.code, conflicts: parsed.conflicts };
             if (Array.isArray(parsed.details) && parsed.details[0]?.msg) {
               message = parsed.details.map((d) => d.msg).join('; ');
             }
           } catch {
             /* plain text */
           }
-          throw new Error(message);
+          throw Object.assign(new Error(message), { status: response.status, ...details });
         }
         
         const result = await response.json();
@@ -335,31 +337,6 @@ class ApiService {
     });
   }
 
-  // Financial Expenses APIs
-  async createFinancialExpense(expenseData) {
-    return this.request('/financial/expenses', {
-      method: 'POST',
-      body: expenseData,
-    });
-  }
-
-  async getFinancialExpenses(userId) {
-    return this.request(`/financial/expenses/${userId}`);
-  }
-
-  async updateFinancialExpense(expenseId, expenseData) {
-    return this.request(`/financial/expenses/${expenseId}`, {
-      method: 'PUT',
-      body: expenseData,
-    });
-  }
-
-  async deleteFinancialExpense(expenseId) {
-    return this.request(`/financial/expenses/${expenseId}`, {
-      method: 'DELETE',
-    });
-  }
-
   async createFinancialScenario(scenarioData) {
     return this.request('/financial/scenarios', {
       method: 'POST',
@@ -499,6 +476,27 @@ class ApiService {
   async deleteFinancialAsset(assetId) {
     return this.request(`/financial/assets/${assetId}`, {
       method: 'DELETE',
+    });
+  }
+
+  // One save: everything in it is applied together or not at all. staffFor is the client an advisor is working on.
+  async savePlanChanges(body, staffFor = null) {
+    return this.request(staffFor ? `/admin/financial/plan-changes?userId=${staffFor}` : '/financial/plan-changes', { method: 'POST', body });
+  }
+
+  async settlePlanChange(body, staffFor = null) {
+    return this.request(staffFor ? `/admin/financial/plan-changes/settle?userId=${staffFor}` : '/financial/plan-changes/settle', { method: 'POST', body });
+  }
+
+  // Saved asset total: `userId` is set when an advisor or super admin works on a client's plan
+  async getAssetTotals(userId) {
+    return this.request(userId ? `/admin/financial/asset-totals?userId=${userId}` : '/financial/asset-totals');
+  }
+
+  async settleAssetTotals(action, body, userId) {
+    return this.request(userId ? `/admin/financial/asset-totals/${action}?userId=${userId}` : `/financial/asset-totals/${action}`, {
+      method: 'POST',
+      body,
     });
   }
 

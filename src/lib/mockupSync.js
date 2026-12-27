@@ -1,5 +1,7 @@
-import { profileAge, profileAssumptions, setPlanAssumptions } from './planAssumptions.js'
+import { profileAssumptions, setPlanAssumptions } from './planAssumptions.js'
 import ApiService from '../services/api'
+import { memberWorkEnd } from '../../shared/finance/household.js'
+import { percentOf, percentSaved, unclearFraction, unclearPercent } from '../../shared/finance/rates.js'
 import {
   annualAmount,
   asList,
@@ -8,16 +10,16 @@ import {
   combinedAssets,
   incomeFundRows,
   isCashCategory,
-  isFutureStart,
   isIncomeFundCategory,
   plannedCashDraws,
   plannedGrowRows,
-  floorLump,
   fpEditableExpenses,
   fpLivingExpenses,
-  unassignedOf,
+  goalYears,
+  isFutureStart,
   num,
   parseHousehold,
+  planLoanOf,
   publishPlanToStore,
 } from './planLinks'
 
@@ -71,21 +73,10 @@ export function emptyMockupState(page) {
 
 const thisYear = () => new Date().getFullYear()
 
-const realId = (id) => id != null && !String(id).startsWith('temp_')
-
-
-const asPct = (v, fallback = 0) => {
-  const n = num(v, fallback)
-  if (!Number.isFinite(n)) return fallback
-  const pct = n > 0 && n <= 1 ? n * 100 : n
-  return Math.round(pct * 10) / 10
-}
-
-const asRate = (v, fallback = 0) => {
-  const n = num(v, fallback)
-  if (!Number.isFinite(n)) return fallback
-  return n > 1 ? n / 100 : n
-}
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+// Old records can hold anything where a list of links belongs. Keep what can be read and never fail on the rest.
+const linkRows = (list) => (Array.isArray(list) ? list.filter(isObject) : [])
+const extrasOf = (row) => (isObject(row.custom_data) ? row.custom_data : {})
 
 // <input type="date"> only accepts YYYY-MM-DD, so trim anything timestamp-shaped.
 const asDateInput = (v) => {
@@ -100,62 +91,22 @@ function bindFinancialApi(userId, admin) {
   if (admin) {
     return {
       getFinancialProfile: () => ApiService.getFinancialProfileForUser(userId),
-      updateFinancialProfile: (profileId, data) => ApiService.updateFinancialProfileForUser(profileId, data, userId),
-      createFinancialProfile: (data) => ApiService.createFinancialProfileForUser(data, userId),
       getFinancialAssets: () => ApiService.getFinancialAssetsForUser(userId),
-      createFinancialAsset: (body) => ApiService.createFinancialAssetForUser(body, userId),
-      updateFinancialAsset: (id, body) => ApiService.updateFinancialAssetForUser(id, body, userId),
-      deleteFinancialAsset: (id) => ApiService.deleteFinancialAssetForUser(id, userId),
       getWorkAssets: () => ApiService.getWorkAssetsForUser(userId),
-      createWorkAsset: (body) => ApiService.createWorkAssetForUser(body, userId),
-      updateWorkAsset: (id, body) => ApiService.updateWorkAssetForUser(id, body, userId),
-      deleteWorkAsset: (id) => ApiService.deleteWorkAssetForUser(id, userId),
       getFinancialGoals: () => ApiService.getFinancialGoalsForUser(userId),
-      createFinancialGoal: (body) => ApiService.createFinancialGoalForUser(body, userId),
-      updateFinancialGoal: (id, body) => ApiService.updateFinancialGoalForUser(id, body, userId),
-      deleteFinancialGoal: (id) => ApiService.deleteFinancialGoalForUser(id, userId),
       getFinancialLoans: () => ApiService.getFinancialLoansForUser(userId),
-      createFinancialLoan: (body) => ApiService.createFinancialLoanForUser(body, userId),
-      updateFinancialLoan: (id, body) => ApiService.updateFinancialLoanForUser(id, body, userId),
-      deleteFinancialLoan: (id) => ApiService.deleteFinancialLoanForUser(id, userId),
       getPlannedLoans: () => ApiService.getPlannedLoansForUser(userId),
-      createPlannedLoan: (body) => ApiService.createPlannedLoanForUser(body, userId),
-      updatePlannedLoan: (id, body) => ApiService.updatePlannedLoanForUser(id, body, userId),
-      deletePlannedLoan: (id) => ApiService.deletePlannedLoanForUser(id, userId),
       getFinancialExpenses: () => ApiService.getFinancialExpensesForUser(userId),
-      createFinancialExpense: (body) => ApiService.createFinancialExpenseForUser(body, userId),
-      updateFinancialExpense: (id, body) => ApiService.updateFinancialExpenseForUser(id, body, userId),
-      deleteFinancialExpense: (id) => ApiService.deleteFinancialExpenseForUser(id, userId),
     }
   }
   return {
     getFinancialProfile: () => ApiService.getFinancialProfile(userId),
-    updateFinancialProfile: (profileId, data) => ApiService.updateFinancialProfile(profileId, data),
-    createFinancialProfile: (data) => ApiService.createFinancialProfile(data),
     getFinancialAssets: () => ApiService.getFinancialAssets(userId),
-    createFinancialAsset: (body) => ApiService.createFinancialAsset(body),
-    updateFinancialAsset: (id, body) => ApiService.updateFinancialAsset(id, body),
-    deleteFinancialAsset: (id) => ApiService.deleteFinancialAsset(id),
     getWorkAssets: () => ApiService.getWorkAssets(userId),
-    createWorkAsset: (body) => ApiService.createWorkAsset(body),
-    updateWorkAsset: (id, body) => ApiService.updateWorkAsset(id, body),
-    deleteWorkAsset: (id) => ApiService.deleteWorkAsset(id),
     getFinancialGoals: () => ApiService.getFinancialGoals(userId),
-    createFinancialGoal: (body) => ApiService.createFinancialGoal(body),
-    updateFinancialGoal: (id, body) => ApiService.updateFinancialGoal(id, body),
-    deleteFinancialGoal: (id) => ApiService.deleteFinancialGoal(id),
     getFinancialLoans: () => ApiService.getFinancialLoans(userId),
-    createFinancialLoan: (body) => ApiService.createFinancialLoan(body),
-    updateFinancialLoan: (id, body) => ApiService.updateFinancialLoan(id, body),
-    deleteFinancialLoan: (id) => ApiService.deleteFinancialLoan(id),
     getPlannedLoans: () => ApiService.getPlannedLoans(userId),
-    createPlannedLoan: (body) => ApiService.createPlannedLoan(body),
-    updatePlannedLoan: (id, body) => ApiService.updatePlannedLoan(id, body),
-    deletePlannedLoan: (id) => ApiService.deletePlannedLoan(id),
     getFinancialExpenses: () => ApiService.getFinancialExpenses(userId),
-    createFinancialExpense: (body) => ApiService.createFinancialExpense(body),
-    updateFinancialExpense: (id, body) => ApiService.updateFinancialExpense(id, body),
-    deleteFinancialExpense: (id) => ApiService.deleteFinancialExpense(id),
   }
 }
 
@@ -168,60 +119,23 @@ const yearOf = (value) => {
   return match ? Number(match[1]) : ''
 }
 
-function writeCall(options, promise, fallback) {
-  if (options?.strict) return promise
-  return promise.catch(() => fallback)
-}
-
-function createdId(created) {
-  if (!created || typeof created !== 'object') return null
-  return (
-    created.id ||
-    created.asset?.id ||
-    created.goal?.id ||
-    created.expense?.id ||
-    created.loan?.id ||
-    created.plannedLoan?.id ||
-    null
-  )
-}
-
 function toFpExpense(e, age, life) {
+  const once = /^one.?time$/i.test(e.frequency || '')
   return {
     id: e.id,
     n: e.description || e.subcategory || e.category || 'Expense',
     v: annualAmount(e),
     from: num(e.start_age ?? e.from, age),
-    to: num(e.end_age ?? e.to, life),
-    inf: asPct(e.personal_inflation ?? e.inf, 6),
+    to: once ? num(e.start_age ?? e.from, age) : num(e.end_age ?? e.to, life),
+    inf: percentOf(e.personal_inflation),
     loanId: e.loan_id || e.loanId || null,
     insId: e.insurance_id || e.insId || null,
     saved: true,
   }
 }
 
-function rowHasContent(row) {
-  if (!row) return false
-  const identity = Boolean(
-    (row.name && String(row.name).trim()) ||
-    (row.n && String(row.n).trim()) ||
-    (row.sub && String(row.sub).trim()) ||
-    (row.prov && String(row.prov).trim())
-  )
-  if (identity) return true
-  return [row.val, row.amt, row.cost, row.bal, row.v, row.emi, row.sip, row.mval]
-    .some((value) => num(value) > 0)
-}
-
 function linkedLoanId(row) {
   return row?.loan_id || row?.loanId || null
-}
-
-function isLiveLinkedExpense(row) {
-  if (row?.insurance_id || row?.insId) return true
-  // A stale loan_id still marks an EMI expense. Expense sync must not treat it
-  // as an ordinary household row or delete it after the loan is gone.
-  return Boolean(linkedLoanId(row))
 }
 
 function toExpenseRow(e, age, life) {
@@ -230,12 +144,14 @@ function toExpenseRow(e, age, life) {
   const fromN = fromRaw == null || fromRaw === '' ? 0 : num(fromRaw)
   return {
     id: e.id,
+    version: e.row_version,
     cat: e.category || 'Other',
     sub: e.description || e.subcategory || '',
     type: e.need_type || e.tag_for || e.type || 'Need',
     amt: num(e.amount ?? e.amt),
     freq: e.freq || freq,
-    inf: asPct(e.personal_inflation ?? e.inf, 6),
+    inf: percentOf(e.personal_inflation),
+    check: unclearFraction(e.personal_inflation),
     from: fromN > 0 ? fromN : (age || 32),
     to: num(e.end_age ?? e.to, life || 90),
     src: e.payment_from || e.src || '',
@@ -244,31 +160,6 @@ function toExpenseRow(e, age, life) {
     insId: e.insurance_id || e.insId || null,
     saved: true,
   }
-}
-
-async function upsertProfile(api, payload) {
-  const profileRes = await api.getFinancialProfile()
-  const profile = profileRes?.profile
-  if (profile?.id) return api.updateFinancialProfile(profile.id, payload)
-  return api.createFinancialProfile({
-    age: profileAge(profile),
-    ...payload,
-  })
-}
-
-async function ensureProfile(api, extra = {}, options = {}) {
-  const profileRes = await api.getFinancialProfile()
-  if (profileRes?.profile?.id) {
-    if (Object.keys(extra).length) {
-      await writeCall(options, api.updateFinancialProfile(profileRes.profile.id, extra))
-    }
-    return profileRes.profile
-  }
-  const created = await writeCall(options, api.createFinancialProfile({
-    age: profileAge(null),
-    ...extra,
-  }), null)
-  return created?.profile || created || null
 }
 
 export async function loadMockupState(page, userId, options = {}) {
@@ -291,14 +182,20 @@ export async function loadMockupState(page, userId, options = {}) {
     const assetsCombined = combinedAssets(profile, assetsRes)
     const salary = num(profile?.current_annual_gross_income)
     const workList = asList(workRes, 'workAssets', 'assets', 'data')
-    const household = parseHousehold(profile?.household).map((m, i) => ({
+    const planner = { age, workTill: age + num(profile?.work_tenure_years, 28) }
+    const household = parseHousehold(profile?.household).filter(isObject).map((m, i) => ({
       id: m.id || `hh-${i}`,
+      version: profile?.household_versions?.[i],
       n: m.n || m.name || '',
       rel: m.rel || m.relation || 'Spouse',
-      age: num(m.age, age),
+      age: num(m.age),
       income: num(m.income),
-      g: asPct(m.g ?? m.growth, asPct(assumptions.incomeGrowthRate, 8)),
-      workTill: num(m.workTill ?? m.work_till, age + num(profile?.work_tenure_years, 28)),
+      g: percentSaved(m.g ?? m.growth) ?? percentOf(assumptions.incomeGrowthRate),
+      workTill: memberWorkEnd(m, planner).till,
+      assumed: memberWorkEnd(m, planner).assumed,
+      check: m.gSet !== true && unclearPercent(m.g ?? m.growth),
+      rateSet: m.gSet === true || undefined,
+      asSaved: { workTill: num(m.workTill ?? m.work_till) },
       saved: true,
     }))
 
@@ -306,42 +203,36 @@ export async function loadMockupState(page, userId, options = {}) {
       S: {
         age,
         salary,
-        gSal: asPct(assumptions.incomeGrowthRate, 8),
+        gSal: percentOf(assumptions.incomeGrowthRate),
         workTill: age + num(profile?.work_tenure_years, 28),
         finAssets: assetsCombined.financial,
         personalAssets: assetsCombined.personal,
+        base: profile, // as saved, so an edit can say what it was made from
         assetMaturities: assetMaturityRows(assetsRes),
         incomeFunds: incomeFundRows(assetsRes),
         plannedGrows: plannedGrowRows(assetsRes),
         plannedDraws: plannedCashDraws(assetsRes),
         cashNow: cashHoldings(assetsRes),
-        loans: asList(loansRes, 'loans').map((l) => ({
-          id: l.id,
-          n: l.loanName || l.name || l.type || 'Loan',
-          v: num(l.plan_principal ?? l.principal_outstanding ?? l.amount),
-          emi: num(l.plan_emi ?? l.emi),
+        loans: asList(loansRes, 'loans').map((l) => ({ ...planLoanOf(l), saved: true })),
+        goals: asList(goalsRes, 'goals').map((g) => ({
+          id: g.id,
+          n: g.description || g.name || '',
+          v: num(g.target_amount ?? g.amount),
+          yrs: goalYears(g, age),
+          span: num(g.span_years, 1),
+          inf: percentSaved(g.inflation_pct),
           saved: true,
         })),
-        goals: asList(goalsRes, 'goals').map((g) => {
-          const targetYear = num(g.target_year ?? g.targetYear, thisYear() + 5)
-          return {
-            id: g.id,
-            n: g.description || g.name || '',
-            v: num(g.target_amount ?? g.amount),
-            yrs: Math.max(0, targetYear - thisYear()),
-            saved: true,
-          }
-        }),
         exp: fpEditableExpenses(expensesRes).map((e) => toFpExpense(e, age, assumptions.lifespanYears)),
         expRegister: fpLivingExpenses(expensesRes).map((e) => toFpExpense(e, age, assumptions.lifespanYears)),
-        gRet: asPct(assumptions.assetGrowthRate, 11),
-        gInf: asPct(assumptions.inflationRate, 6),
+        gRet: percentOf(assumptions.assetGrowthRate),
+        gInf: percentOf(assumptions.inflationRate),
         lifeTo: assumptions.lifespanYears || 85,
         work: workList.map((r, i) => ({
           id: r.id,
           name: r.stream || r.name || `Income ${i + 1}`,
           amt: num(r.amount ?? r.amt),
-          g: asPct(r.growthRate ?? r.g, 5),
+          g: percentOf(r.growthRate) ?? 5,
           end: num(r.endAge ?? r.end, 65),
         })),
         household,
@@ -355,9 +246,12 @@ export async function loadMockupState(page, userId, options = {}) {
       api.getFinancialGoals(),
     ])
     const ROWS = asList(res, 'assets').map((a) => {
-      const cd = a.custom_data || {}
+      const cd = extrasOf(a)
+      const held = a.category || cd.cat || cd.subType
+      const typed = cd.expectedReturn
       return {
         id: a.id,
+        version: a.row_version,
         name: a.name || '',
         cat: (() => {
           const raw = a.category || cd.cat || cd.subType || 'Other'
@@ -370,9 +264,12 @@ export async function loadMockupState(page, userId, options = {}) {
         sip: num(a.sip_amount ?? cd.sipAmount),
         freq: a.sip_frequency || cd.sipFrequency || 'Monthly',
         exp: a.sip_expiry_date || cd.sipExpiryDate || '',
-        ret: isCashCategory(a.category || cd.cat || cd.subType)
-          ? 0
-          : asPct(a.expected_return ?? cd.expectedReturn, isIncomeFundCategory(a.category || cd.cat || cd.subType) ? 4.4 : 6),
+        ret: isCashCategory(held) ? 0 : percentOf(a.expected_return) ?? (isIncomeFundCategory(held) ? 4.4 : null),
+        // Up to v0.5 a blank return was saved as 0, and a figure up to 1% without converting it.
+        check: !isCashCategory(held) && cd.retSet !== true && (unclearFraction(a.expected_return, typed) || (num(a.expected_return, 1) === 0 && a.tag !== 'Personal')),
+        planned: isFutureStart(a.start_date ?? cd.startDate),
+        guar: cd.incomeGuaranteed === true,
+        rateSet: cd.retSet === true || undefined,
         start: asDateInput(a.start_date ?? cd.startDate),
         mat: asDateInput(a.maturity_date ?? cd.maturityDate),
         mval: num(a.maturity_value ?? cd.maturityValue),
@@ -380,7 +277,7 @@ export async function loadMockupState(page, userId, options = {}) {
         incFrom: asDateInput(a.income_start_date ?? cd.incomeStartDate),
         incTo: asDateInput(a.income_end_date ?? cd.incomeEndDate),
         notes: a.notes || cd.notes || '',
-        earmarks: (cd.goalEarmarks || []).map((e) => ({
+        earmarks: linkRows(cd.goalEarmarks).map((e) => ({
           id: e.goalId || e.id,
           name: e.goalName || e.name || '',
           pct: num(e.percent ?? e.pct),
@@ -405,43 +302,54 @@ export async function loadMockupState(page, userId, options = {}) {
       '#2f6fd0', '#0d8a78', '#e9a23b', '#c94f70', '#7b61c9',
       '#2a9dce', '#d65a31', '#5a9e3d', '#b35c9c', '#8c6d31',
     ]
-    const gSal = asPct(assumptions.incomeGrowthRate, 8)
+    const gSal = percentOf(assumptions.incomeGrowthRate)
     const workTill = age + Math.max(1, num(profile?.work_tenure_years, 28))
-    const household = parseHousehold(profile?.household)
+    const household = parseHousehold(profile?.household).filter(isObject)
     const locked = [{
       id: 'lock-salary',
       locked: true,
       kind: 'salary',
+      base: profile,
       c: '#003c8f',
       name: 'Salary (take-home)',
       amt: num(profile?.current_annual_gross_income),
       g: gSal,
+      check: unclearFraction(profile?.income_growth_rate),
       end: workTill,
       notes: 'Linked to FP Calculator',
       saved: true,
     }]
     household.forEach((m, i) => {
+      const work = memberWorkEnd(m, { age, workTill })
       locked.push({
         id: `lock-hh-${m.id || i}`,
         locked: true,
         kind: 'household',
         hhIndex: i,
         hhId: m.id || `hh-${i}`,
+        version: profile?.household_versions?.[i],
         c: colors[(i + 1) % colors.length],
         name: `${m.n || 'Family member'} · ${m.rel || 'family'}`,
         amt: num(m.income),
-        g: asPct(m.g ?? m.growth, gSal),
-        end: num(m.workTill ?? m.work_till, workTill),
+        g: percentSaved(m.g ?? m.growth) ?? gSal,
+        check: m.gSet !== true && unclearPercent(m.g ?? m.growth),
+        age: work.age, // Their own age now: `end` is theirs too.
+        end: work.till,
+        rateSet: m.gSet === true || undefined,
+        assumed: work.assumed,
+        asSaved: { end: num(m.workTill ?? m.work_till) },
         notes: 'Linked to Family members on FP Calculator',
         saved: true,
       })
     })
     const ROWS = locked.concat(list.map((r, i) => ({
       id: r.id,
+      version: r.row_version,
       c: r.color || colors[i % colors.length],
       name: r.stream || r.name || '',
       amt: num(r.amount),
-      g: asPct(r.growthRate, 5),
+      g: percentOf(r.growthRate) ?? 5,
+      check: unclearFraction(r.growthRate),
       end: num(r.endAge, 65),
       notes: r.notes || '',
       saved: true,
@@ -459,27 +367,32 @@ export async function loadMockupState(page, userId, options = {}) {
       api.getFinancialAssets(),
       api.getWorkAssets(),
     ])
-    const lm = (g) => g.custom_data?.lifemap || {}
+    const lm = (g) => (isObject(extrasOf(g).lifemap) ? extrasOf(g).lifemap : {})
     const ROWS = asList(res, 'goals').map((g) => {
       const extra = lm(g)
-      const targetYear = num(g.target_year ?? g.targetYear, thisYear() + 10)
-      const at = num(g.target_age, extra.at || (age ? age + Math.max(0, targetYear - thisYear()) : 40))
+      const yrs = goalYears(g, age)
+      const at = age ? age + yrs : num(g.target_age ?? extra.at, 40)
       return {
         id: g.id,
+        version: g.row_version,
         name: g.description || g.name || '',
         cat: g.category || extra.cat || 'Other',
         flex: g.flexibility || extra.flex || 'Committed',
         cost: num(g.target_amount ?? g.amount),
         at,
+        yrs,
         span: num(g.span_years ?? extra.span, 1),
-        inf: asPct(g.inflation_pct ?? extra.inf, 6),
+        inf: percentSaved(g.inflation_pct),
+        typed: extra.inf,
+        rateSet: extra.infSet === true || undefined,
+        check: extra.infSet !== true && (unclearPercent(g.inflation_pct, extra.inf) || num(g.inflation_pct, 1) === 0),
         notes: g.notes || extra.notes || '',
-        links: (g.custom_data?.linkedAssets || extra.linkedAssets || []).map((a) => ({
+        links: linkRows(extrasOf(g).linkedAssets ?? extra.linkedAssets).map((a) => ({
           id: a.assetId || a.id,
           name: a.assetName || a.name || '',
           pct: num(a.percent ?? a.pct),
         })),
-        incomeLinks: (g.custom_data?.linkedIncomes || extra.linkedIncomes || []).map((a) => ({
+        incomeLinks: linkRows(extrasOf(g).linkedIncomes ?? extra.linkedIncomes).map((a) => ({
           id: a.incomeId || a.id,
           name: a.incomeName || a.name || '',
           pct: num(a.percent ?? a.pct),
@@ -497,7 +410,7 @@ export async function loadMockupState(page, userId, options = {}) {
         name: r.stream || r.name || 'Income stream',
       })
     })
-    parseHousehold(profile?.household).forEach((m, i) => {
+    parseHousehold(profile?.household).filter(isObject).forEach((m, i) => {
       const name = m.n || m.name || `Family member ${i + 1}`
       if (num(m.income) > 0) {
         INCOMES.push({ id: m.id || `hh-${i}`, name: `${name} · ${m.rel || 'family'}` })
@@ -506,7 +419,8 @@ export async function loadMockupState(page, userId, options = {}) {
     return {
       ROWS,
       AGE: age,
-      RET: asPct(assumptions.assetGrowthRate, 11),
+      RET: percentOf(assumptions.assetGrowthRate),
+      GINF: percentOf(assumptions.inflationRate),
       ASSETS: asList(assetsRes, 'assets')
         .filter((a) => (a.tag || '') !== 'Personal')
         .map((a) => ({
@@ -524,6 +438,7 @@ export async function loadMockupState(page, userId, options = {}) {
     ])
     const ROWS = asList(res, 'loans').map((l) => ({
       id: l.id,
+      version: l.row_version,
       prov: l.lender || l.provider || '',
       name: l.loanName || l.name || '',
       cat: l.type || l.cat || 'Other',
@@ -533,10 +448,12 @@ export async function loadMockupState(page, userId, options = {}) {
       freq: l.frequency || l.freq || 'Monthly',
       notes: l.notes || '',
       end: yearOf(l.end_date) || '',
+      plan: planLoanOf(l),
       saved: true,
     }))
     const PLAN = asList(plannedRes, 'plannedLoans', 'loans').map((l) => ({
       id: l.id,
+      version: l.row_version,
       prov: l.lender || '',
       name: l.name || '',
       cat: l.type || 'Other',
@@ -562,437 +479,10 @@ export async function loadMockupState(page, userId, options = {}) {
     const SOURCES = asList(assetsRes, 'assets')
       .map((a) => a.name)
       .filter(Boolean)
-    return { ROWS, AGE: age, LIFE: life, GINF: asPct(assumptions.inflationRate, 6), SOURCES }
+    return { ROWS, AGE: age, LIFE: life, GINF: percentOf(assumptions.inflationRate), SOURCES }
   }
 
   return null
-  } finally {
-    refreshPlanStore(userId, options).catch(() => {})
-  }
-}
-
-async function syncCollection({ existing, next, create, update, remove, payload, protect }) {
-  if (!Array.isArray(next)) return
-
-  const current = existing.filter((row) => realId(row.id))
-  const incoming = next.filter((row) => {
-    if (!row) return false
-    if (current.some((item) => String(item.id) === String(row.id))) return true
-    return rowHasContent(row)
-  })
-  const incomingIds = new Set(incoming.filter((row) => realId(row.id)).map((row) => String(row.id)))
-
-  const failures = []
-
-  for (const row of current) {
-    if (!incomingIds.has(String(row.id))) {
-      if (protect?.(row)) continue
-      try {
-        await remove(row.id)
-      } catch (error) {
-        failures.push(error)
-      }
-    }
-  }
-
-  for (const row of incoming) {
-    const prior = current.find((item) => String(item.id) === String(row.id))
-    const body = payload(row, prior)
-    try {
-      if (prior) {
-        await update(row.id, body)
-      } else {
-        const created = await create(body)
-        const id = createdId(created)
-        if (id) row.id = id
-      }
-    } catch (error) {
-      failures.push(error)
-    }
-  }
-
-  if (failures.length) {
-    throw failures[0]
-  }
-}
-
-function asGoalEarmarks(list) {
-  return (list || [])
-    .map((e) => ({
-      goalId: e.id || e.goalId,
-      goalName: e.name || e.goalName || '',
-      percent: num(e.pct ?? e.percent),
-    }))
-    .filter((e) => e.goalId && e.percent > 0)
-}
-
-function asLinkedIncomes(list) {
-  return (list || [])
-    .map((e) => ({
-      incomeId: e.id || e.incomeId,
-      incomeName: e.name || e.incomeName || '',
-      percent: num(e.pct ?? e.percent),
-    }))
-    .filter((e) => e.incomeId && e.percent > 0)
-}
-
-function asLinkedAssets(list) {
-  return (list || [])
-    .map((e) => ({
-      assetId: e.id || e.assetId,
-      assetName: e.name || e.assetName || '',
-      percent: num(e.pct ?? e.percent),
-    }))
-    .filter((e) => e.assetId && e.percent > 0)
-}
-
-async function syncGoalLinksFromAssets(api, assetRows) {
-  const goalsRes = await api.getFinancialGoals()
-  const goals = asList(goalsRes, 'goals')
-  for (const goal of goals) {
-    const linked = []
-    assetRows.forEach((row) => {
-      if (!realId(row.id)) return
-      if ((row.tag || '') === 'Personal') return
-      ;(row.earmarks || []).forEach((e) => {
-        if (String(e.id || e.goalId) === String(goal.id)) {
-          linked.push({
-            assetId: row.id,
-            assetName: row.name || 'Asset',
-            percent: num(e.pct ?? e.percent),
-          })
-        }
-      })
-    })
-    const prev = JSON.stringify(goal.custom_data?.linkedAssets || [])
-    const next = JSON.stringify(linked)
-    if (prev === next) continue
-    await api.updateFinancialGoal(goal.id, {
-      custom_data: { ...(goal.custom_data || {}), linkedAssets: linked },
-    }).catch(() => {})
-  }
-}
-
-async function syncAssetEarmarksFromGoals(api, goalRows) {
-  const assetsRes = await api.getFinancialAssets()
-  const assets = asList(assetsRes, 'assets')
-  for (const asset of assets) {
-    const earmarks = []
-    goalRows.forEach((row) => {
-      if (!realId(row.id)) return
-      ;(row.links || []).forEach((e) => {
-        if (String(e.id || e.assetId) === String(asset.id)) {
-          earmarks.push({
-            goalId: row.id,
-            goalName: row.name || 'Goal',
-            percent: num(e.pct ?? e.percent),
-          })
-        }
-      })
-    })
-    const prev = JSON.stringify(asset.custom_data?.goalEarmarks || [])
-    const next = JSON.stringify(earmarks)
-    if (prev === next) continue
-    await api.updateFinancialAsset(asset.id, {
-      custom_data: { ...(asset.custom_data || {}), goalEarmarks: earmarks },
-    }).catch(() => {})
-  }
-}
-
-export async function saveMockupState(page, userId, state, options = {}) {
-  if (!userId || !state) return
-  const api = bindFinancialApi(userId, options.admin)
-  try {
-
-  if (page === 'fp' && state.S) {
-    const S = state.S
-    const workTenure = Math.max(0, num(S.workTill) - num(S.age))
-    const payload = {
-      age: num(S.age),
-      current_annual_gross_income: num(S.salary),
-      work_tenure_years: workTenure,
-      total_asset_gross_market_value: num(S.finAssets) + num(S.personalAssets),
-      personal_asset_value: num(S.personalAssets),
-      total_loan_outstanding_value: (S.loans || []).reduce((s, l) => s + num(l.v), 0),
-      lifespan_years: num(S.lifeTo, 85),
-      income_growth_rate: asRate(S.gSal, 0.08),
-      asset_growth_rate: asRate(S.gRet, 0.11),
-      inflation_rate: asRate(S.gInf, 0.06),
-      household: (S.household || []).map((m, i) => ({
-        id: m.id || `hh-${i}`,
-        n: m.n || '',
-        rel: m.rel || 'Spouse',
-        age: num(m.age),
-        income: num(m.income),
-        g: num(m.g, S.gSal),
-        workTill: num(m.workTill, S.workTill),
-      })),
-    }
-    await upsertProfile(api, payload)
-    return
-  }
-
-  if (page === 'assets') {
-    if (!Array.isArray(state.ROWS)) return
-    await ensureProfile(api, {}, options)
-    const res = await api.getFinancialAssets()
-    await syncCollection({
-      existing: asList(res, 'assets'),
-      next: state.ROWS || [],
-      create: (body) => api.createFinancialAsset(body),
-      update: (id, body) => api.updateFinancialAsset(id, body),
-      remove: (id) => api.deleteFinancialAsset(id),
-      payload: (row, prior) => ({
-        name: row.name || 'Asset',
-        tag: row.tag || 'Investment',
-        current_value: num(row.val),
-        category: isCashCategory(row.cat) ? 'Cash' : (isIncomeFundCategory(row.cat) ? 'Income fund' : (row.cat || 'Other')),
-        sip_amount: num(row.sip),
-        sip_frequency: row.freq || 'Monthly',
-        sip_expiry_date: row.exp || null,
-        expected_return: isCashCategory(row.cat) ? 0 : asRate(row.ret, 0.06),
-        start_date: row.start || null,
-        maturity_date: row.mat || null,
-        maturity_value: num(row.mval) > 0 ? num(row.mval) : null,
-        income_amount: num(row.inc) > 0 ? num(row.inc) : null,
-        income_start_date: row.incFrom || null,
-        income_end_date: row.incTo || null,
-        notes: row.notes || '',
-        custom_data: {
-          ...(prior?.custom_data || {}),
-          sipAmount: num(row.sip),
-          sipFrequency: row.freq || 'Monthly',
-          sipExpiryDate: row.exp || '',
-          expectedReturn: num(row.ret),
-          startDate: row.start || '',
-          maturityDate: row.mat || '',
-          maturityValue: num(row.mval),
-          incomeAmount: num(row.inc),
-          incomeStartDate: row.incFrom || '',
-          incomeEndDate: row.incTo || '',
-          notes: row.notes || '',
-          cat: row.cat || 'Other',
-          goalEarmarks: (row.tag || '') === 'Personal' ? [] : asGoalEarmarks(row.earmarks),
-        },
-      }),
-    })
-    await syncGoalLinksFromAssets(api, state.ROWS || [])
-    const rows = state.ROWS || []
-    const owned = rows.filter((r) => !isFutureStart(r.start))
-    const fin = owned.filter((r) => (r.tag || '') !== 'Personal').reduce((s, r) => s + num(r.val), 0)
-    const personal = owned.filter((r) => (r.tag || '') === 'Personal').reduce((s, r) => s + num(r.val), 0)
-    const profileRes = await api.getFinancialProfile()
-    const current = profileRes?.profile
-    const lump = floorLump(current?.total_asset_gross_market_value, fin + personal)
-    const personalLump = floorLump(current?.personal_asset_value, personal)
-    await writeCall(options, upsertProfile(api, {
-      total_asset_gross_market_value: lump,
-      personal_asset_value: personalLump,
-    }))
-    state.UNASSIGNED = unassignedOf(lump, fin + personal)
-    return
-  }
-
-  if (page === 'work') {
-    if (!Array.isArray(state.ROWS)) return
-    const agePatch = state.AGE ? { age: num(state.AGE) } : {}
-    await ensureProfile(api, agePatch, options)
-    const res = await api.getWorkAssets()
-    const openRows = (state.ROWS || []).filter((r) => !r.locked)
-    await syncCollection({
-      existing: asList(res, 'workAssets', 'assets', 'data'),
-      next: openRows,
-      create: (body) => api.createWorkAsset(body),
-      update: (id, body) => api.updateWorkAsset(id, body),
-      remove: (id) => api.deleteWorkAsset(id),
-      payload: (row) => ({
-        stream: row.name || 'Income stream',
-        amount: num(row.amt),
-        growthRate: asRate(row.g, 0.05),
-        endAge: num(row.end, 65) || 65,
-        notes: row.notes || '',
-        color: row.c || null,
-      }),
-    })
-    const salaryRow = (state.ROWS || []).find((r) => r.kind === 'salary')
-    const hhRows = (state.ROWS || []).filter((r) => r.kind === 'household')
-    const profileRes = await api.getFinancialProfile()
-    const current = profileRes?.profile
-    const patch = { ...agePatch }
-    if (salaryRow) {
-      patch.current_annual_gross_income = num(salaryRow.amt)
-      patch.income_growth_rate = asRate(salaryRow.g, 0.08)
-      const ageNow = num(state.AGE || current?.age, 32)
-      patch.work_tenure_years = Math.max(1, num(salaryRow.end, ageNow + 28) - ageNow)
-    }
-    if (hhRows.length) {
-      const currentHh = parseHousehold(current?.household)
-      const base = currentHh.length ? currentHh : hhRows.map(() => ({}))
-      patch.household = base.map((m, i) => {
-        const row = hhRows.find((r) => Number(r.hhIndex) === i) || hhRows[i]
-        if (!row) return m
-        return {
-          ...m,
-          id: m.id || row.hhId || `hh-${i}`,
-          n: m.n || String(row.name || '').split(' · ')[0],
-          rel: m.rel || m.relation || 'Spouse',
-          age: num(m.age, num(state.AGE)),
-          income: num(row.amt),
-          g: num(row.g, m.g),
-          workTill: num(row.end, m.workTill),
-        }
-      })
-    }
-    if (Object.keys(patch).length) {
-      await writeCall(options, upsertProfile(api, patch))
-    }
-    state.UNASSIGNED = 0
-    return
-  }
-
-  if (page === 'goals') {
-    if (!Array.isArray(state.ROWS)) return
-    const res = await api.getFinancialGoals()
-    const age = num(state.AGE, 32)
-    await syncCollection({
-      existing: asList(res, 'goals'),
-      next: state.ROWS || [],
-      create: (body) => api.createFinancialGoal(body),
-      update: (id, body) => api.updateFinancialGoal(id, body),
-      remove: (id) => api.deleteFinancialGoal(id),
-      payload: (row, prior) => ({
-        name: row.name || 'Goal',
-        description: row.name || 'Goal',
-        target_amount: num(row.cost),
-        target_year: thisYear() + Math.max(0, num(row.at, age) - age),
-        target_age: num(row.at),
-        category: row.cat || 'Other',
-        flexibility: row.flex || 'Committed',
-        span_years: num(row.span, 1),
-        inflation_pct: num(row.inf, 6),
-        notes: row.notes || '',
-        custom_data: {
-          ...(prior?.custom_data || {}),
-          lifemap: {
-            cat: row.cat,
-            flex: row.flex,
-            span: row.span,
-            inf: row.inf,
-            notes: row.notes,
-            at: row.at,
-          },
-          linkedAssets: asLinkedAssets(row.links),
-          linkedIncomes: asLinkedIncomes(row.incomeLinks),
-        },
-      }),
-    })
-    await syncAssetEarmarksFromGoals(api, state.ROWS || [])
-    const assetGrowthRate = asRate(state.RET, 0.11)
-    await writeCall(options, upsertProfile(api, { age, asset_growth_rate: assetGrowthRate }))
-    return
-  }
-
-  if (page === 'loans') {
-    if (!Array.isArray(state.ROWS) && !Array.isArray(state.PLAN)) return
-    const [res, plannedRes] = await Promise.all([
-      api.getFinancialLoans(),
-      api.getPlannedLoans(),
-    ])
-    await syncCollection({
-      existing: asList(res, 'loans'),
-      next: Array.isArray(state.ROWS) ? state.ROWS : undefined,
-      create: (body) => api.createFinancialLoan(body),
-      update: (id, body) => api.updateFinancialLoan(id, body),
-      remove: (id) => api.deleteFinancialLoan(id),
-      payload: (row) => ({
-        lender: row.prov || 'Lender',
-        name: row.name || '',
-        type: row.cat || 'Other',
-        principal_outstanding: num(row.bal),
-        rate: num(row.rate),
-        emi: num(row.emi),
-        frequency: row.freq || 'Monthly',
-        notes: row.notes || '',
-        end_date: row.end ? `${num(row.end)}-12-31` : undefined,
-      }),
-    })
-    await syncCollection({
-      existing: asList(plannedRes, 'plannedLoans', 'loans'),
-      next: Array.isArray(state.PLAN) ? state.PLAN : undefined,
-      create: (body) => api.createPlannedLoan(body),
-      update: (id, body) => api.updatePlannedLoan(id, body),
-      remove: (id) => api.deletePlannedLoan(id),
-      payload: (row) => ({
-        lender: row.prov || '',
-        name: row.name || '',
-        type: row.cat || 'Other',
-        principal: num(row.bal),
-        rate: num(row.rate),
-        emi: num(row.emi),
-        frequency: row.freq || 'Monthly',
-        start_year: num(row.start, thisYear() + 1),
-        notes: row.notes || '',
-      }),
-    })
-    return
-  }
-
-  if (page === 'expenses') {
-    if (!Array.isArray(state.ROWS)) return
-    const [res] = await Promise.all([
-      api.getFinancialExpenses(),
-      api.getFinancialLoans(),
-    ])
-    const existing = asList(res, 'expenses')
-    const age = num(state.AGE, 32)
-    const lifespanYears = num(state.LIFE, 90)
-    const next = [...(state.ROWS || [])]
-    const nextIds = new Set(next.filter((row) => realId(row.id)).map((row) => String(row.id)))
-    existing.forEach((row) => {
-      if (isLiveLinkedExpense(row) && !nextIds.has(String(row.id))) {
-        next.push(toExpenseRow(row, age, lifespanYears))
-      }
-    })
-    state.ROWS = next
-    await syncCollection({
-      existing,
-      next,
-      create: (body) => api.createFinancialExpense(body),
-      update: (id, body) => api.updateFinancialExpense(id, body),
-      remove: (id) => api.deleteFinancialExpense(id),
-      protect: (row) => isLiveLinkedExpense(row),
-      payload: (row, prior) => {
-        if (isLiveLinkedExpense(prior || row)) {
-          return {
-            notes: row.notes || '',
-            payment_from: row.src || '',
-            personal_inflation: asRate(row.inf, 0.06),
-            start_age: num(row.from),
-            end_age: num(row.to),
-          }
-        }
-        return {
-          description: row.sub || row.cat || 'Expense',
-          amount: num(row.amt),
-          frequency: row.freq === 'Half-yearly' ? 'Half-yearly' : (row.freq || 'Monthly'),
-          category: row.cat || 'Other',
-          tag_for: row.type || 'Need',
-          need_type: row.type || 'Need',
-          payment_from: row.src || '',
-          personal_inflation: asRate(row.inf, 0.06),
-          notes: row.notes || '',
-          start_age: num(row.from),
-          end_age: num(row.to),
-        }
-      },
-    })
-    const inflationRate = asRate(state.GINF, 0.06)
-    await writeCall(options, upsertProfile(api, {
-      inflation_rate: inflationRate,
-      lifespan_years: lifespanYears,
-      age,
-    }))
-  }
   } finally {
     refreshPlanStore(userId, options).catch(() => {})
   }

@@ -6,6 +6,8 @@ import { body, param, validationResult } from 'express-validator';
 import pool from '../config/database.js';
 import { authenticateSuperAdmin, authenticateAdmin } from '../middleware/adminAuth.js';
 import { notifyEmail } from '../lib/notify.js';
+import { restoreAssetTotal } from '../lib/assetTotals.js';
+import { restoreLinks } from '../lib/planChanges.js';
 import {
   INVITE_TTL_MS,
   PRIVACY_CONTACT,
@@ -1739,7 +1741,15 @@ router.post('/deleted-items/:id/restore', authenticateSuperAdmin, [idParam('id')
           ? `Admin restored and reactivated with ${restoredClientCount} client(s) returned to them.`
           : 'Admin restored as inactive. Reactivate them to restore access.';
       } else if (isRegisterEntity(item.entity_type)) {
+        const payload = typeof item.payload === 'string' ? JSON.parse(item.payload) : item.payload;
+        // Same order of locks as every other write to this plan, so a restore cannot interleave with a save.
+        await db.query('SELECT id FROM "user" WHERE id = $1 FOR UPDATE', [payload.user_id]);
         const restored = await restoreRegisterRow(db, item);
+        const linked = { assets: 'assets', financial_goal: 'goals' }[item.entity_type];
+        if (linked) await restoreLinks(db, restored.userId, linked, payload);
+        if (item.entity_type === 'assets') {
+          await restoreAssetTotal(db, { userId: restored.userId, actorId: req.admin.id, role: req.admin.role }, payload);
+        }
         const owner = await db.query('SELECT admin_id FROM "user" WHERE id = $1', [restored.userId]);
         teamAdminId = owner.rows[0]?.admin_id || null;
         restoredUserId = restored.userId;

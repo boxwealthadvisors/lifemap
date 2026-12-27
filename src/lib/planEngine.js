@@ -1,4 +1,6 @@
 /** Freedom engine ported from the live LifeMap FP calculator. No prototype demo data. */
+import { memberWorkEnd } from '../../shared/finance/household.js'
+import { paymentsPerYear, planLoan, yearlyEmi } from '../../shared/finance/planLoan.js'
 
 const n = (v, fallback = 0) => {
   const x = parseFloat(v)
@@ -15,8 +17,8 @@ export function incomeAt(S, t, gS) {
     }
   })
   ;(S.household || []).forEach((m) => {
-    const till = n(m.workTill, S.workTill)
-    if (n(m.income) > 0 && ageAt <= till) {
+    const { age: own, till } = memberWorkEnd(m, S)
+    if (n(m.income) > 0 && own + t <= till) {
       y += n(m.income) * Math.pow(1 + n(m.g, S.gSal) / 100, t)
     }
   })
@@ -49,11 +51,21 @@ function livingAt(S, t, gI) {
   }, 0)
 }
 
-function loanYears(S) {
-  return (S.loans || []).map((l) => {
-    const a = n(l.emi) * 12
-    return a > 0 ? Math.ceil(n(l.v) / a) : 0
-  })
+/** Is this cost part of the budget at `age`? The current position and year 0 of the plan use the same rule. */
+export const paidAtAge = (e, age) => age >= expFrom(e) && age <= expTo(e)
+
+/**
+ * When a goal takes money, in the rupees of each year. Its cost is the whole cost at today's prices. A goal that runs for
+ * `span` years is paid in equal parts, one a year from its first year. Prices rise at the goal's own rate; without one, at
+ * the plan's general rate. 0 is a rate: a cost that does not rise.
+ */
+export function goalPayments(goal, planInf) {
+  const cost = n(goal.v ?? goal.cost)
+  if (!(cost > 0)) return []
+  const span = Math.max(1, Math.round(n(goal.span, 1)))
+  const inf = (goal.inf == null || goal.inf === '' ? n(planInf) : n(goal.inf)) / 100
+  const first = Math.max(0, Math.round(n(goal.yrs)))
+  return Array.from({ length: span }, (_, k) => ({ t: first + k, v: cost / span * Math.pow(1 + inf, first + k) }))
 }
 
 function maturityList(S, N) {
@@ -93,11 +105,11 @@ function buyAt(S, t) {
   return (S.plannedDraws || []).reduce((s, d) => s + (Math.round(n(d.y)) === t ? n(d.v) : 0), 0)
 }
 
-function projectPlannedGrows(S, N) {
+function projectPlannedGrows(S, N, gR) {
   const pts = new Array(N + 1).fill(0)
   ;(S.plannedGrows || []).forEach((p) => {
     const startY = Math.round(n(p.y))
-    const g = n(p.ret) / 100
+    const g = p.ret == null ? gR : n(p.ret) / 100
     let v = 0
     for (let y = 0; y <= N; y++) {
       if (y < startY) continue
@@ -108,6 +120,8 @@ function projectPlannedGrows(S, N) {
   return pts
 }
 
+/* A payout is a withdrawal from the fund, so it stops when the fund is empty. Only a payout saved as guaranteed (an annuity,
+   for example) carries on. A contracted maturity value is paid in full when it is guaranteed or nothing was withdrawn. */
 function projectIncomeFunds(S, N) {
   const residual = new Array(N + 1).fill(0)
   const cashAdd = new Array(N + 1).fill(0)
@@ -123,16 +137,19 @@ function projectIncomeFunds(S, N) {
     const owned = n(f.v)
     const buy = n(f.buy)
     let v = 0
+    let drawn = false
     for (let y = 0; y <= N; y++) {
       if (y < startY || y > matY) continue
       v = y === startY ? (buy > 0 ? buy : owned) : v * (1 + g)
       if (annual > 0 && sipRun != null && y >= startY && y <= sipRun && y < matY) v += annual
       if (inc > 0 && y >= incFrom && y <= incTo && y < matY) {
-        cashAdd[y] += inc
-        v = Math.max(0, v - inc)
+        const paid = f.guaranteed ? inc : Math.min(inc, v)
+        cashAdd[y] += paid
+        v = Math.max(0, v - paid)
+        drawn = true
       }
       if (y === matY) {
-        cashAdd[y] += n(f.mval) > 0 ? n(f.mval) : v
+        cashAdd[y] += n(f.mval) > 0 && (f.guaranteed || !drawn) ? n(f.mval) : v
         v = 0
       }
       residual[y] += v
@@ -141,15 +158,17 @@ function projectIncomeFunds(S, N) {
   return { residual, cashAdd }
 }
 
+/** What one loan takes in the next 12 months. */
+export const nextYearPaid = (loan) => planLoan(loan.plan || loan).years[0]?.paid || 0
+
 export function currentPosition(S) {
   const salary = incomeAt(S, 0, (S.gSal || 0) / 100)
   const ageAt = n(S.age)
-  const expenses = livingSource(S).reduce((s, e) => {
-    const to = expTo(e)
-    if (ageAt > to) return s
-    return s + n(e.v)
-  }, 0)
-  const emiYear = (S.loans || []).reduce((s, l) => s + n(l.emi) * 12, 0)
+  const expenses = livingSource(S).reduce((s, e) => s + (paidAtAge(e, ageAt) ? n(e.v) : 0), 0)
+  // What loans really take in the next 12 months, the same figure as year 0 of the plan: a loan about to end takes less than
+  // its EMI suggests, one that falls due takes more. The contract EMI is kept beside it for the screens to explain.
+  const emiYear = (S.loans || []).reduce((s, l) => s + nextYearPaid(l), 0)
+  const emiContract = (S.loans || []).reduce((s, l) => s + yearlyEmi(l), 0)
   const surplus = salary - expenses - emiYear
   const finAssets = n(S.finAssets)
   const personalAssets = n(S.personalAssets)
@@ -159,6 +178,8 @@ export function currentPosition(S) {
     salary,
     expenses,
     emiYear,
+    emiContract,
+    emiUneven: Math.abs(emiYear - emiContract) >= 1,
     surplus,
     ratio: salary > 0 ? (surplus / salary) * 100 : 0,
     finAssets,
@@ -181,7 +202,8 @@ export function runPlan(S, o = {}) {
   const selectedWorkAge = Math.round(o.workTill ?? S.workTill)
   const workAge = Math.min(lifeTo, Math.max(age, selectedWorkAge))
   const workStop = Math.min(N, Math.max(0, workAge - age))
-  const LY = loanYears(S)
+  // Loans already taken only. Planned loans are a separate list and stay out of the plan until they are real.
+  const loans = (S.loans || []).map((l) => ({ l, plan: planLoan(l, { horizon: N + 1 }) }))
 
   const exp = []
   const emi = []
@@ -190,19 +212,16 @@ export function runPlan(S, o = {}) {
   const goalNames = []
   for (let t = 0; t <= N; t++) {
     exp.push(livingAt(S, t, gI))
-    emi.push((S.loans || []).reduce((s, l, i) => s + (t < LY[i] ? n(l.emi) * 12 : 0), 0))
-    let g = 0
-    const names = []
-    ;(S.goals || []).forEach((gl) => {
-      if (Math.round(n(gl.yrs)) === t && n(gl.v) > 0) {
-        g += n(gl.v) * Math.pow(1 + gI, t)
-        names.push(gl.n || 'Goal')
-      }
-    })
-    goal.push(g)
-    goalNames.push(names)
+    emi.push(loans.reduce((s, { plan }) => s + (plan.years[t]?.paid || 0), 0))
+    goal.push(0)
+    goalNames.push([])
     salFull.push(incomeAt(S, t, gS))
   }
+  ;(S.goals || []).forEach((gl) => goalPayments(gl, gI * 100).forEach(({ t, v }) => {
+    if (t > N) return
+    goal[t] += v
+    goalNames[t].push(gl.n || 'Goal')
+  }))
   const cost = (t) => exp[t] + emi[t] + goal[t]
 
   const req = new Array(N + 1).fill(0)
@@ -211,7 +230,7 @@ export function runPlan(S, o = {}) {
 
   const mats = maturityList(S, N)
   const ifunds = projectIncomeFunds(S, N)
-  const grows = projectPlannedGrows(S, N)
+  const grows = projectPlannedGrows(S, N, gR)
   const cashNow = Math.max(0, n(S.cashNow))
   const reserved =
     mats.reduce((s, m) => s + m.v, 0) +
@@ -259,6 +278,7 @@ export function runPlan(S, o = {}) {
     emi,
     goal,
     goalNames,
+    endless: loans.filter(({ plan }) => plan.status === 'open').map(({ l, plan }) => ({ name: l.n || 'Loan', owed: plan.years.at(-1)?.owed || 0 })),
     real,
     workAge,
     workStop,
@@ -292,38 +312,14 @@ export function yearRows(S, E) {
   return rows
 }
 
+// Loan rates are saved as yearly percentages. A figure between 0 and 1 may be a decimal saved by an old import.
+export function unclearRate(rate) {
+  const r = n(rate)
+  return r > 0 && r < 1
+}
+
+/** The register's view of a loan: the same schedule the plan uses, run until the loan ends. */
 export function loanSchedule(loan) {
-  const P = n(loan.bal ?? loan.v)
-  const rate = n(loan.rate) / 100
-  const emi = n(loan.emi)
-  const freq = String(loan.freq || 'Monthly').toLowerCase()
-  const perYear = freq === 'quarterly' ? 4 : freq === 'half-yearly' || freq === 'semi-annually' ? 2 : freq === 'annually' || freq === 'yearly' ? 1 : 12
-  const r = rate / perYear
-  let bal = P
-  let interest = 0
-  let periods = 0
-  const max = perYear * 50
-  if (emi <= 0 || P <= 0) {
-    return { interest: 0, periods: 0, years: 0, lastYear: new Date().getFullYear() }
-  }
-  while (bal > 0.5 && periods < max) {
-    const int = bal * r
-    const prin = Math.min(bal, emi - int)
-    if (prin <= 0) {
-      interest += int
-      periods += 1
-      break
-    }
-    interest += int
-    bal -= prin
-    periods += 1
-  }
-  const years = periods / perYear
-  return {
-    interest,
-    periods,
-    years,
-    lastYear: new Date().getFullYear() + Math.ceil(years),
-    emiMonthly: emi * (perYear / 12),
-  }
+  const plan = planLoan(loan.plan || loan)
+  return { ...plan, byYear: plan.years, years: plan.periods / (paymentsPerYear(loan.schedule || loan.plan?.schedule ? 'Monthly' : (loan.plan || loan).freq) || 12) }
 }

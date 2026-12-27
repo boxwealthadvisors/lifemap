@@ -80,6 +80,10 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
   assert.equal(full.plan_principal,15000)
   assert.equal(full.plan_emi,1500)
   assert.equal(full.rai_fields,undefined)
+  // The plan gets this loan's own schedule at your share: 60,000 at 9% in quarters of 9,000, half of it yours.
+  assert.equal(full.plan_schedule.status,'repaid')
+  assert.equal(full.plan_schedule.periods,8)
+  assert.equal(full.plan_schedule.years[0].paid,18000)
   const { expenses } = await api(client,'financial/expenses/10')
   assert.deepEqual(expenses.map(e=>[e.amount,e.frequency]),[[4500,'Quarterly']])
   await api(client,'financial/expense/'+expenses[0].id,409,'DELETE')
@@ -90,13 +94,20 @@ test('JWT clients and assigned advisors see only active loans, one EMI and the c
   })
   assert.deepEqual((await api(client,'financial/loans/10')).loans,[])
   assert.deepEqual((await api(client,'financial/expenses/10')).expenses,[])
+  // A bullet loan has no EMI. Its single payment reaches the plan, at your share, as an amount due at the end.
+  const soon = new Date(Date.now()+20*86400000).toISOString().slice(0,10)
+  await api(client,'loan-workspace/loans',200,'POST',{ name:'Bullet',balance:8000,contribution:50,
+    structure:'bullet',method:'free',frequency:'once',maturity:soon })
+  const [bullet] = (await api(client,'financial/loans/10')).loans
+  assert.equal(bullet.plan_emi,0)
+  assert.deepEqual([bullet.plan_schedule.status,bullet.plan_schedule.due,bullet.plan_schedule.years[0].paid],['matures',4000,4000])
   await db.exec("UPDATE auth_session SET revoked_at=now() WHERE jti='c'")
   await api(client,'loan-workspace',401)
   await db.exec('UPDATE admin SET is_active=false')
   await api(admin,'admin/loan-workspace?userId=10',403)
 })
 
-test('signed-in FP and advisor hydration use derived values and save only the profile, leaving the loan unchanged',async () => {
+test('signed-in FP and advisor hydration use derived values, and an unedited plan sends nothing',async () => {
   const calls = []
   const results = {}
   const contractual = Object.freeze({ id:1,principal_outstanding:60000,emi:9000,plan_principal:15000,plan_emi:1500 })
@@ -120,7 +131,8 @@ test('signed-in FP and advisor hydration use derived values and save only the pr
       return next(specifier,ctx)
     },
   })
-  const {loadMockupState,saveMockupState,refreshPlanStore} = await import('../../src/lib/mockupSync.js')
+  const {editOf} = await import('../../src/lib/planSave.js')
+  const {loadMockupState,refreshPlanStore} = await import('../../src/lib/mockupSync.js')
   hooks.deregister()
   delete globalThis.__mockFp
   for (const admin of [false,true]) {
@@ -128,13 +140,13 @@ test('signed-in FP and advisor hydration use derived values and save only the pr
     const fp = await loadMockupState('fp',10,{admin})
     assert.deepEqual(fp.S.loans.map(l=>[l.v,l.emi]),[[15000,1500],[0,0],[3000,200]])
     assert.deepEqual(fp.S.expRegister,[])
-    await saveMockupState('fp',10,fp,{admin})
+    assert.equal(editOf('about',fp.S,{age:fp.S.age,workTill:fp.S.workTill,lifeTo:fp.S.lifeTo}),null)
+    assert.deepEqual(editOf('about',fp.S,{lifeTo:90}).profile,{values:{lifespan_years:90},expected:{lifespan_years:null}})
     await refreshPlanStore(10,{admin})
     const writes = calls.filter(([method])=>!method.startsWith('get'))
-    assert.equal(writes.length,1)
-    assert.equal(writes[0][0],admin?'updateFinancialProfileForUser':'updateFinancialProfile')
-    assert.equal(writes[0][2].total_loan_outstanding_value,18000)
-    assert.equal(results.setDetailEmi[new Date().getFullYear()],20400)
+    assert.equal(writes.length,0)
+    // 15,000 at 1,500 a month is repaid after ten payments; the other loan pays 200 twelve times.
+    assert.equal(results.setDetailEmi[new Date().getFullYear()],17400)
     assert.equal(results.setLoans[0].principalOutstanding,15000)
     assert.equal(results.setLoans[0].emi,1500)
     assert.equal(contractual.emi,9000)

@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pencil, Save, X } from 'lucide-react';
 import PageHeader from '@/components/PageHeader.jsx';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAdminUser } from '@/contexts/AdminUserContext';
 import ApiService from '@/services/api';
+import { createSaver } from '@/lib/planSave';
+import { saveNotes } from '@/lib/pendingSaves';
 import { passwordProblem, PASSWORD_HINT } from '@/lib/password';
 import { toast } from 'sonner';
 
@@ -16,7 +18,7 @@ const emptyPasswordData = { currentPassword: '', newPassword: '', confirmPasswor
 const emptyEmailData = { newEmail: '', currentPassword: '', otp: '' };
 
 export default function ProfilePage() {
-  const { user, setUser, logout } = useAuth();
+  const { user, admin, setUser, logout } = useAuth();
   const adminUser = useAdminUser();
   const isAdminMode = !!adminUser?.userId;
   const effectiveUserId = isAdminMode ? adminUser.userId : (user?.id || null);
@@ -42,6 +44,17 @@ export default function ProfilePage() {
 
   const [tempValues, setTempValues] = useState({});
   const [loading, setLoading] = useState(false);
+  const [saved, setSaved] = useState(null); // the plan profile as last read
+  const [refresh, setRefresh] = useState(0);
+  const saver = useMemo(() => {
+    const staffFor = isAdminMode ? effectiveUserId : null;
+    return createSaver({
+      send: (body) => ApiService.savePlanChanges(body, staffFor),
+      settle: (body) => ApiService.settlePlanChange(body, staffFor),
+      notes: effectiveUserId ? saveNotes(isAdminMode ? `${admin?.role || 'admin'}:${admin?.id}:${effectiveUserId}` : `user:${effectiveUserId}`) : null,
+    });
+  }, [isAdminMode, effectiveUserId, admin?.role, admin?.id]);
+  useEffect(() => () => saver.close(), [saver]);
 
   // Sensitive changes (password / email) need the current password and an emailed code
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
@@ -87,6 +100,7 @@ export default function ProfilePage() {
             workTenure: data.work_tenure_years || '',
             financialProfileId: data.id || null
           }));
+          setSaved(data);
           return;
         }
 
@@ -100,6 +114,7 @@ export default function ProfilePage() {
             workTenure: data.work_tenure_years || '',
             financialProfileId: data.id || null
           }));
+          setSaved(data);
         }
       } catch (error) {
         console.error('Failed to load profile:', error);
@@ -107,7 +122,7 @@ export default function ProfilePage() {
     };
 
     load();
-  }, [user, effectiveUserId, isAdminMode, adminUser?.clientName]);
+  }, [user, effectiveUserId, isAdminMode, adminUser?.clientName, refresh]);
 
   const handleEdit = (field) => {
     setEditing((prev) => ({ ...prev, [field]: true }));
@@ -161,9 +176,6 @@ export default function ProfilePage() {
         const create = (body) => isAdminMode
           ? ApiService.createFinancialProfileForUser({ ...body, userId: effectiveUserId }, effectiveUserId)
           : ApiService.createFinancialProfile(body);
-        const update = (id, body) => isAdminMode
-          ? ApiService.updateFinancialProfileForUser(id, body, effectiveUserId)
-          : ApiService.updateFinancialProfile(id, body);
 
         if (!profile.financialProfileId) {
           const newProfile = await create({
@@ -184,11 +196,11 @@ export default function ProfilePage() {
           if (field === 'age') updateData.age = age;
           else if (field === 'income') updateData.current_annual_gross_income = income;
           else if (field === 'workTenure') updateData.work_tenure_years = workTenure;
-          const updatedProfile = await update(profile.financialProfileId, updateData);
-          if (updatedProfile.profile) {
-            setProfile((prev) => ({ ...prev, [field]: tempValues[field] }));
-            toast.success(`${field === 'age' ? 'Age' : field === 'income' ? 'Income' : 'Work Tenure'} updated successfully`);
-          }
+          // Sent with the value shown here, so a newer change made elsewhere is not overwritten.
+          await saver({ changes: [], profile: { values: updateData, expected: Object.fromEntries(Object.keys(updateData).map((k) => [k, saved?.[k] ?? null])) } });
+          setSaved((prev) => ({ ...prev, ...updateData }));
+          setProfile((prev) => ({ ...prev, [field]: tempValues[field] }));
+          toast.success(`${field === 'age' ? 'Age' : field === 'income' ? 'Income' : 'Work Tenure'} updated successfully`);
         }
       }
 
@@ -199,6 +211,10 @@ export default function ProfilePage() {
         return next;
       });
     } catch (error) {
+      if (error.code === 'CONFLICT' || error.code === 'EARLIER_SAVED') {
+        setRefresh((n) => n + 1);
+        setEditing((prev) => ({ ...prev, [field]: false }));
+      }
       console.error('Failed to update profile:', error);
       toast.error(error.message || 'Failed to update profile');
     } finally {

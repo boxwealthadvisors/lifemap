@@ -16,7 +16,7 @@ export function positiveId(value) {
 }
 
 export function handleLoanError(error, res) {
-  if (error instanceof LoanError) return res.status(error.status).json({ error: error.message })
+  if (error instanceof LoanError) return res.status(error.status).json({ error: error.message, ...error.details })
   if (['40001', '40P01', '23505'].includes(error.code)) {
     return res.status(409).json({ error: 'The record changed. Reload and try again.' })
   }
@@ -71,7 +71,7 @@ export async function inWorkspace(pool, scope, write, work) {
     await db.query('COMMIT')
     return result
   } catch (error) {
-    await db.query('ROLLBACK')
+    await db.query('ROLLBACK').catch(() => {}) // The connection itself may be gone. Report what went wrong first.
     throw error
   } finally {
     db.release()

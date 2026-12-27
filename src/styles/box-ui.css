@@ -90,7 +90,7 @@ button{cursor:pointer}
 .legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .legend i.dash{height:0;border-top:2px dashed currentColor;width:14px;border-radius:0}
 .note{font-size:12px;color:var(--muted);flex:none;margin-top:6px}
-.callout{border-radius:12px;padding:10px 13px;font-size:13px;background:#EEF4FD;color:#1F3B66;flex:none}
+.callout{overflow-wrap:anywhere;border-radius:12px;padding:10px 13px;font-size:13px;background:#EEF4FD;color:#1F3B66;flex:none}
 .callout.amber{background:var(--amberbg);color:#7A5200;border:1px solid #F5DDA8}
 .callout.red{background:var(--redbg);color:#8A2121}
 .callout.green{background:var(--greenbg);color:#14603E}

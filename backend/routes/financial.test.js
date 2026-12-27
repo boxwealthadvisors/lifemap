@@ -65,7 +65,7 @@ test('financial routes keep plan writes, profile links, deletes and logs scoped 
       ADD COLUMN updated_at timestamp, ADD COLUMN custom_data jsonb;
     ALTER TABLE assets ADD COLUMN profile_id int, ADD COLUMN updated_at timestamp;
     ALTER TABLE financial_expense ADD COLUMN personal_inflation numeric;
-    ALTER TABLE financial_insurance ADD COLUMN premium numeric, ADD COLUMN frequency text;
+    ALTER TABLE financial_insurance ADD COLUMN premium numeric, ADD COLUMN frequency text, ADD COLUMN created_at timestamp;
     INSERT INTO "user"(id,admin_id) VALUES (10,1),(11,2);
     INSERT INTO financial_profile(user_id) VALUES (10),(11);
     INSERT INTO financial_insurance(user_id,policy_type,frequency) VALUES (10,'Sample','Monthly'), (11,'Sample','Monthly');
@@ -133,7 +133,9 @@ test('financial routes keep plan writes, profile links, deletes and logs scoped 
   assert.deepEqual(await rows('SELECT amount FROM financial_expense WHERE insurance_id=1 ORDER BY id'),
     [{ amount: 40 }, { amount: 300 }]);
   await api('DELETE', '/insurance/2', 404);
-  await api('DELETE', '/insurance/1', 200);
+  await api('DELETE', '/insurance/1', 409); // an older app that does not say which version it saw
+  const [policy] = (await api('GET', '/insurance/10', 200)).insurance;
+  await api('DELETE', '/insurance/1', 200, { row_version: policy.row_version });
   assert.deepEqual(await rows('SELECT user_id FROM financial_expense WHERE insurance_id=1'), [{ user_id: 11 }]);
   assert.deepEqual(await rows('SELECT entity_id FROM deleted_items'), [{ entity_id: 1 }]);
   await api('POST', '/expense/classify', 403, { description: name, user_id: 11 });

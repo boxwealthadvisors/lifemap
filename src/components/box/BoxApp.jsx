@@ -4,6 +4,7 @@ import { PlanProvider } from '../../contexts/PlanContext'
 import { usePlan } from '../../contexts/planStore'
 import { pageFromPath, visibleTabs } from '../../lib/boxNav'
 import BoxShell from './BoxShell'
+import SaveConflict from './SaveConflict'
 import { FpPage, AssetsPage, WorkPage, GoalsPage, LoansPage, ExpensesPage } from '../../pages/box/BoxPlanPages'
 import { InsuranceBoxPage, ProfileBoxPage, AssumptionsBoxPage, PrivacyBoxPage } from '../../pages/box/BoxSettingsPages'
 
@@ -48,6 +49,7 @@ function BoxInner({ pageKey: forcedPage, onNavigate, onExit, accountLabel }) {
   return (
     <BoxShell tab={tab} onTab={setTab} onNavigate={onNavigate} onExit={onExit} accountLabel={accountLabel} pageKey={pageKey}>
       <BoxRoutes pageKey={pageKey} tab={tab} />
+      <SaveConflict />
     </BoxShell>
   )
 }

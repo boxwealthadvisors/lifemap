@@ -1,3 +1,5 @@
+import { fractionOf } from '../../shared/finance/rates.js'
+
 // Hold only the latest signed-in plan in this tab. A staff view of a client
 // has a separate scope from that client's personal session.
 let activeScope = null
@@ -26,9 +28,7 @@ export function profileAge(profile) {
 }
 
 function rate(value, fallback) {
-  const n = parseFloat(value)
-  if (!Number.isFinite(n)) return fallback
-  return n > 1 ? n / 100 : n
+  return fractionOf(value) ?? fallback
 }
 
 // Always rebuild from this response, even when the server has no profile.

@@ -225,13 +225,7 @@ CREATE TABLE IF NOT EXISTS user_tags (
 ,
   PRIMARY KEY (id)
 ,
-  UNIQUE (user_id)
-,
-  UNIQUE (user_id)
-,
-  UNIQUE (tag_name)
-,
-  UNIQUE (tag_name)
+  UNIQUE (user_id, tag_name)
 
 )
   `);
@@ -250,13 +244,7 @@ CREATE TABLE IF NOT EXISTS user_asset_columns (
 ,
   PRIMARY KEY (id)
 ,
-  UNIQUE (user_id)
-,
-  UNIQUE (user_id)
-,
-  UNIQUE (column_key)
-,
-  UNIQUE (column_key)
+  UNIQUE (user_id, column_key)
 
 )
   `);

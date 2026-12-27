@@ -21,11 +21,16 @@ export const useAuth = () => {
   return context;
 };
 
+// No reply or a server fault says nothing about the session, so it must not sign anyone out.
+const noAnswer = (error) => !error.status || error.status >= 500;
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [admin, setAdmin] = useState(null); // Admin or super admin
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // The saved session could not be checked at start because the server did not answer
+  const [unreachable, setUnreachable] = useState(false);
   const authEpochRef = useRef(0);
   const lastActivityRef = useRef(Date.now());
   const lastPersistedRef = useRef(0);
@@ -98,6 +103,7 @@ export const AuthProvider = ({ children }) => {
       const msg = String(error.message || '').toLowerCase();
       const unauth = msg.includes('not authenticated') || msg.includes('access token') || msg.includes('401');
       if (silent && !unauth) return;
+      if (noAnswer(error)) { setUnreachable(true); return; }
       setUser(null);
       clearAuthStorage();
       if (error.message && !unauth) {
@@ -121,6 +127,7 @@ export const AuthProvider = ({ children }) => {
       }
     } catch (error) {
       if (!tabSession.current() || epoch !== authEpochRef.current) return;
+      if (noAnswer(error)) { setUnreachable(true); return; }
       // If token is invalid, clear it
       localStorage.removeItem('adminToken');
       tabSession.bind();
@@ -429,7 +436,14 @@ export const AuthProvider = ({ children }) => {
   return (
     <AuthContext.Provider value={value}>
       <TabPrivacy user={user} admin={admin} />
-      {children}
+      {unreachable && !user && !admin ? (
+        <main className="lm-unreachable" role="alert">
+          <h1>Can’t reach LifeMap</h1>
+          <p>You are still signed in and your saved plan is safe. Check your connection, then try again.</p>
+          <button type="button" className="lm-btn" onClick={() => window.location.reload()}>Try again</button>
+          <button type="button" className="lm-tlink" onClick={() => { clearAuthStorage(); setUnreachable(false); }}>Sign out on this device</button>
+        </main>
+      ) : children}
     </AuthContext.Provider>
   );
 };

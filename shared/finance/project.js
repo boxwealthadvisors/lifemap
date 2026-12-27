@@ -45,7 +45,7 @@ function calendar(l, start, p, end, irregular) {
   for (let i = 0; i < 60 * p; i++) {
     const date = step(anchor, i + (anchor === start && first !== start ? 1 : 0), p)
     if (end && date >= end) {
-      result.push({ date: end })
+      result.push({ date: end, full: date })
       break
     }
     result.push({ date })
@@ -169,10 +169,12 @@ export function project(loan, context = {}) {
     if (date > last && balance > 0) {
       const basis = l.method === 'flat' ? flatBase : balance
       const next = due[index]?.date
+      const full = due[index]?.full // When this payment would have fallen, had the loan not ended first.
       if (!next) return fail('Repayments end before the remaining obligations are covered.', 'insufficient')
       const previous = index ? previousDue : step(next, -1, p || 12)
       const span = days(previous, next)
       const fraction = irregular || bullet ? days(last, date) / 365
+        : full ? days(last, date) / (p * days(index ? previousDue : start, full))
         : days(last, date) / (p * (index || start === previous || next !== step(start, 1, p) ? span : days(start, next)))
       accrued += basis * currentRate / 100 * fraction
     }

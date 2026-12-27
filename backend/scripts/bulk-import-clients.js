@@ -19,6 +19,7 @@ import crypto from 'crypto'
 import bcrypt from 'bcryptjs'
 import pg from 'pg'
 import dotenv from 'dotenv'
+import { growthRate, loanRate } from '../lib/importRates.js'
 
 dotenv.config()
 
@@ -119,9 +120,7 @@ function asNumber(value, fallback = 0) {
 }
 
 function asRate(value, fallback = 0) {
-  const n = asNumber(value, fallback)
-  if (!Number.isFinite(n)) return fallback
-  return n > 1 ? n / 100 : n
+  return growthRate(value, fallback)
 }
 
 function password() {
@@ -206,6 +205,14 @@ DATABASE_URL must be the Render Postgres External URL.`)
       const lifeTo = Math.round(asNumber(row.life_to || row.lifespan_years, 85)) || 85
 
       if (dryRun) {
+        try {
+          for (const l of loans.get(email) || []) loanRate(l.rate || l.interest)
+          for (const l of planned.get(email) || []) loanRate(l.rate)
+        } catch (error) {
+          report.push({ email, name, status: 'failed', reason: error.message })
+          console.error(`would fail ${email}:`, error.message)
+          continue
+        }
         report.push({ email, name, status: 'dry-run', password: plain })
         created += 1
         continue
@@ -251,7 +258,7 @@ DATABASE_URL must be the Render Postgres External URL.`)
               asNumber(a.sip_amount || a.sip),
               a.sip_frequency || a.freq || 'Monthly',
               a.sip_expiry_date || a.exp || null,
-              asRate(a.expected_return_pct || a.expected_return || a.ret, 0),
+              asRate(a.expected_return_pct || a.expected_return || a.ret, null), // blank follows the plan's rate
               a.notes || '',
             ]
           )
@@ -274,10 +281,11 @@ DATABASE_URL must be the Render Postgres External URL.`)
         for (const g of goals.get(email) || []) {
           await client.query(
             `INSERT INTO financial_goal (user_id, profile_id, name, description, target_amount, target_year, category, notes)
-             VALUES ($1,$2,$3,$3,$4,$5,$6,$7)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
             [
               userId,
               profileId,
+              g.name || g.n || 'Goal',
               g.name || g.n || 'Goal',
               asNumber(g.target_amount || g.amount || g.v),
               Math.round(asNumber(g.target_year || g.year)) || null,
@@ -289,7 +297,7 @@ DATABASE_URL must be the Render Postgres External URL.`)
         for (const l of loans.get(email) || []) {
           await client.query(
             `INSERT INTO financial_loan (user_id, profile_id, name, lender, type, principal_outstanding, amount, emi, rate, frequency, notes)
-             VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
             [
               userId,
               profileId,
@@ -297,8 +305,9 @@ DATABASE_URL must be the Render Postgres External URL.`)
               l.lender || l.name || 'Lender',
               l.type || 'Other',
               asNumber(l.principal_outstanding || l.outstanding || l.amount || l.v),
+              asNumber(l.principal_outstanding || l.outstanding || l.amount || l.v),
               asNumber(l.emi),
-              asRate(l.rate || l.interest, 0),
+              loanRate(l.rate || l.interest),
               l.frequency || 'Monthly',
               l.notes || '',
             ]
@@ -316,7 +325,7 @@ DATABASE_URL must be the Render Postgres External URL.`)
               l.type || '',
               asNumber(l.principal || l.amount),
               asNumber(l.emi),
-              asRate(l.rate, 0),
+              loanRate(l.rate),
               l.frequency || 'Monthly',
               Math.round(asNumber(l.start_year)) || null,
               l.notes || '',
@@ -326,11 +335,12 @@ DATABASE_URL must be the Render Postgres External URL.`)
         for (const e of expenses.get(email) || []) {
           await client.query(
             `INSERT INTO financial_expense (user_id, profile_id, category, description, subcategory, amount, frequency, need_type, personal_inflation, start_age, end_age, notes)
-             VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,$10,$11)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
             [
               userId,
               profileId,
               e.category || e.cat || 'Other',
+              e.description || e.subcategory || e.sub || 'Expense',
               e.description || e.subcategory || e.sub || 'Expense',
               asNumber(e.amount || e.amt),
               e.frequency || e.freq || 'Monthly',

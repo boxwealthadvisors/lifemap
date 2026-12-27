@@ -1,5 +1,8 @@
 import { isIP } from 'node:net'
 
+// The server runs in UTC, as it does on Render. On a PC ahead of UTC, pg would otherwise send every saved date a day early.
+process.env.TZ = 'UTC'
+
 export const isProduction = env => env.NODE_ENV === 'production' || env.RENDER === 'true'
 
 export function assertDeployment(env) {
@@ -64,6 +67,16 @@ export function databaseConfig(env) {
   return { ...limits, ...credentials, host, port: Number(url.port || 5432), ssl, application_name }
 }
 
+/**
+ * A connection can drop while a request is using it, not only while idle. The request's own query already fails and answers
+ * with an error; without a listener the same event would also stop the whole server. No error text: it can hold client data.
+ */
+export function guardPool(pool) {
+  pool.on('error', () => console.error('[db] idle connection failed'))
+  pool.on('connect', client => client.on('error', () => console.error('[db] connection lost during a request')))
+  return pool
+}
+
 export async function checkSecuritySchema(db) {
   // No DDL or data reads on production boot. Deployment fails if prerequisites are missing.
   for (const statement of [
@@ -76,5 +89,7 @@ export async function checkSecuritySchema(db) {
     'SELECT action, meta FROM activity_log LIMIT 0',
     'SELECT day, csv_content FROM activity_log_archive LIMIT 0',
     'SELECT purge_after, legal_hold, restored_at FROM deleted_items LIMIT 0',
+    'SELECT user_id, key, request_hash, response FROM plan_change LIMIT 0',
+    'SELECT user_id, kind, saved_total, listed_total FROM asset_total_event LIMIT 0',
   ]) await db.query(statement)
 }

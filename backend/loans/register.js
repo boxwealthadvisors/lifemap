@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { sections, validateLoan, revolving } from '../../shared/loanFields.js'
 import { createHash } from 'node:crypto'
 import { project } from '../../shared/finance/project.js'
-import { cash, periods } from '../../shared/finance/common.js'
+import { cash, months, periods } from '../../shared/finance/common.js'
 import { audit, loanKey, loanRow, LoanError, requireLoan } from './access.js'
 import { checkLinks, frequencies, frequency, numberOrNull, todayInIndia } from './context.js'
 
@@ -34,6 +34,46 @@ export function planAmounts(row, fields) {
   const plan_emi = fields.cashFlow === false || balance === 0 || !recurring ? 0 :
     (row.emi == null ? null : cash(Number(row.emi) * count * (fields.contribution ?? 100) / 1200))
   return { plan_principal, plan_emi }
+}
+
+/**
+ * Yearly cash flow of loans kept in the detailed register, from its own dated schedule, for the freedom plan. Same shape as
+ * planLoan() in shared/finance/planLoan.js. A loan that cannot be scheduled is left out and the plan uses its saved EMI.
+ */
+export async function planSchedules(db, userId, rows) {
+  const managed = rows.filter(r => r.rai_fields && Object.hasOwn(r.rai_fields, 'rateInPoints'))
+  const out = new Map()
+  if (!managed.length) return out
+  const today = todayInIndia()
+  const raw = (await db.query('SELECT to_jsonb(t) AS row FROM financial_loan t WHERE t.user_id=$1 AND t.id=ANY($2::int[])', [userId, managed.map(r => r.id)])).rows.map(r => r.row)
+  const loans = await completeLoans(db, userId, raw.map(fromRow))
+  raw.forEach((row, i) => {
+    const plan = project(loans[i], { today })
+    if (plan.status !== 'ok' || !plan.schedule.length) return
+    const share = row.rai_fields.cashFlow === false ? 0 : (row.rai_fields.contribution ?? 100) / 100
+    const mine = row.rai_fields.netWorth === false ? 0 : (row.rai_fields.allocation ?? 100) / 100
+    const years = []
+    let t = 0
+    let owed = loans[i].balance
+    const at = n => (years[n] ??= { paid: 0, interest: 0, principal: 0, owed: cash(owed * mine) })
+    at(0)
+    for (const e of plan.schedule) {
+      while (e.date > months(today, 12 * (t + 1))) at(++t)
+      const year = at(t)
+      owed = e.closing
+      year.paid = cash(year.paid + e.payment * share)
+      year.interest = cash(year.interest + e.interest * share)
+      year.principal = cash(year.principal + (e.principal + e.prepayment) * share)
+      year.owed = cash(owed * mine)
+    }
+    // What the last payment adds to an ordinary one. Only these structures end with more than an instalment.
+    const { structure, frequency: often } = loans[i]
+    const ends = ['bullet', 'balloon', 'interest-only'].includes(structure) || often === 'once'
+    const due = ends ? cash(Math.max(0, plan.finalPayment - (plan.priorInstalment ?? 0)) * share) : 0
+    out.set(row.id, { status: due ? 'matures' : 'repaid', years, periods: plan.instalmentsRemaining, interest: cash(plan.interest * share), paid: cash(plan.repayment * share),
+      due, lastYear: Number(plan.closureDate.slice(0, 4)), growing: false, overdue: false })
+  })
+  return out
 }
 
 // Keep all existing money, lender, rate and term fields in the original register tables.

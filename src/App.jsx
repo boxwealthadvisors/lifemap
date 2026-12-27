@@ -4,7 +4,6 @@ import { AuthProvider } from './contexts/AuthContext'
 import { ChartProvider } from './contexts/ChartContext'
 import Shell from './components/Shell.jsx'
 import BoxApp from './components/box/BoxApp.jsx'
-import GoalsPage from './pages/GoalsPage.jsx'
 import SuperAdminPage from './pages/SuperAdminPage.jsx'
 import AdminPage from './pages/AdminPage.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
@@ -32,13 +31,8 @@ function App() {
                 <Route path="/goals" element={<BoxApp />} />
                 <Route path="/loans" element={<BoxApp />} />
                 <Route path="/expenses" element={<BoxApp />} />
-                <Route path="/goals-original" element={
-                  <Shell>
-                    <ErrorBoundary>
-                      <GoalsPage />
-                    </ErrorBoundary>
-                  </Shell>
-                } />
+                {/* The old goals grid saved each keystroke without checking for newer changes. */}
+                <Route path="/goals-original" element={<Navigate to="/goals" replace />} />
                 <Route path="/insurance" element={<BoxApp />} />
                 <Route path="/growth-assumptions" element={<BoxApp />} />
                 <Route path="/profile" element={<BoxApp />} />

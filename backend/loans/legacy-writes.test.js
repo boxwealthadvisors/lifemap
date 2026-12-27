@@ -118,15 +118,18 @@ test('legacy loan and expense writers share the workspace transaction boundary',
 
   await t.test('a failed delete rolls back the archive and repayment, a retry persists both together', async () => {
     await api('POST', '/old/loans', 201, terms)
+    const { loans } = await api('GET', '/old/loans/10', 200)
+    const seen = { row_version: loans.find(l => l.id === 2).row_version }
+    await api('DELETE', '/old/loans/2', 409) // no version: an older app
     await db.exec(`CREATE FUNCTION stop_delete() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'synthetic conflict' USING ERRCODE='40001'; END $$;
       CREATE TRIGGER stop_delete BEFORE DELETE ON financial_loan FOR EACH ROW EXECUTE FUNCTION stop_delete();`)
-    await api('DELETE', '/old/loans/2', 409)
+    await api('DELETE', '/old/loans/2', 409, seen)
     assert.equal(statements.at(-1), 'ROLLBACK')
     assert.deepEqual(await rows('SELECT amount FROM financial_expense WHERE loan_id=2'), [{ amount: 500 }])
     assert.deepEqual(await rows('SELECT * FROM deleted_items'), [])
     await db.exec('DROP TRIGGER stop_delete ON financial_loan')
-    await api('DELETE', '/old/loan/2', 200)
+    await api('DELETE', '/old/loan/2', 200, seen)
     assert.deepEqual(await rows('SELECT id FROM financial_expense WHERE loan_id=2'), [])
     const [archive] = await rows('SELECT payload FROM deleted_items')
     assert.equal(archive.payload._linkedExpenses[0].amount, 500)

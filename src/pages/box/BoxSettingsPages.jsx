@@ -8,6 +8,10 @@ import ApiService from '../../services/api'
 import { amt, inr } from '../../lib/boxFormat'
 import { POLICY_TYPES } from '../../lib/boxNav'
 import { Head, Kpis, Modal, Field } from '../../components/box/BoxBits'
+import { RateNote } from '../../components/box/RateCheck'
+import { defaultWorkTill } from '../../../shared/finance/household.js'
+import { paymentsPerYear } from '../../../shared/finance/planLoan.js'
+import { percentInput, percentOf, RATE_HELP, toFraction, unclearFraction } from '../../../shared/finance/rates.js'
 import BoxIcon from '../../components/box/BoxIcons'
 import ProfilePage from '../ProfilePage'
 import {
@@ -56,21 +60,13 @@ function splitName(name) {
   return { first: parts[0] || '', last: parts.slice(1).join(' ') }
 }
 
-function asPctValue(v) {
-  if (v == null || v === '') return ''
-  const n = Number(v)
-  if (!Number.isFinite(n)) return ''
-  return n <= 1 ? n * 100 : n
-}
-
 function uniqueSavedRates(rows, nameOf, rateOf) {
   const map = new Map()
   ;(rows || []).forEach((row) => {
     const name = nameOf(row)
     if (!name || map.has(name)) return
     const rate = rateOf(row)
-    if (rate == null || rate === '') return
-    map.set(name, rate)
+    map.set(name, rate ?? 'plan')
   })
   return [...map.entries()]
 }
@@ -84,32 +80,24 @@ function coverBucket(type) {
 }
 
 function annualPremium(row) {
-  const premium = Number(row.premium) || 0
-  const k = String(row.frequency || 'Yearly').toLowerCase()
-  if (k === 'monthly') return premium * 12
-  if (k === 'quarterly') return premium * 4
-  if (k === 'half-yearly' || k === 'semi-annually') return premium * 2
-  return premium
+  return (Number(row.premium) || 0) * (paymentsPerYear(row.frequency || 'Yearly') || 1)
 }
 
 export function InsuranceBoxPage({ tab }) {
-  const { data, saveInsurance, owned, position, S } = usePlan()
+  const { data, saveRow, removeRow, owned, position, S } = usePlan()
   const rows = data.insurance || []
   const [modal, setModal] = useState(null)
   const life = rows.filter((r) => coverBucket(r.policyType) === 'life').reduce((s, r) => s + (Number(r.cover) || 0), 0)
   const health = rows.filter((r) => coverBucket(r.policyType) === 'health').reduce((s, r) => s + (Number(r.cover) || 0), 0)
   const premiums = rows.reduce((s, r) => s + annualPremium(r), 0)
   const owe = (data.loans?.ROWS || []).reduce((s, l) => s + (Number(l.bal) || 0), 0)
-  const inv = (data.assets?.ROWS || []).filter((r) => r.tag !== 'Personal').reduce((s, r) => s + (Number(r.val) || 0), 0)
+  const inv = (data.assets?.ROWS || []).filter((r) => r.tag !== 'Personal' && !r.planned).reduce((s, r) => s + (Number(r.val) || 0), 0)
   const remaining = Math.max(0, (S.lifeTo || 0) - (S.age || 0))
   const spendNeed = remaining * (position.expenses || 0)
   const lifeNeed = Math.max(0, owe + spendNeed - inv)
   const short = Math.max(0, lifeNeed - life)
 
-  const persistRows = async (next) => {
-    const ok = await saveInsurance(next)
-    if (ok) { toast.success('Saved'); setModal(null) }
-  }
+  const done = (ok) => { if (ok) { toast.success('Saved'); setModal(null) } }
 
   if (tab === 'policies') {
     return (
@@ -127,13 +115,13 @@ export function InsuranceBoxPage({ tab }) {
               <div className="dl" style={{ marginTop: 8 }}>
                 <div>Cover</div><div>{amt(p.cover)}</div>
                 <div>Premium</div><div>{p.premium ? `${inr(p.premium)} ${p.frequency || 'yearly'}` : '–'}</div>
-                <div>Ends</div><div>{p.endDate || '–'}</div>
+                <div>Ends</div><div>{String(p.endDate || '–').slice(0, 10)}</div>
                 <div>Policy no.</div><div>{p.policyNumber || '–'}</div>
               </div>
               <div className="row" style={{ marginTop: 8 }}>
                 <span style={{ flex: 1 }} />
                 <button type="button" className="link" onClick={() => setModal(p)}>Edit</button>
-                <button type="button" className="link red" onClick={() => persistRows(rows.filter((x) => x.id !== p.id))}>Remove</button>
+                <button type="button" className="link red" onClick={() => removeRow('insurance', p).then(done)}>Remove</button>
               </div>
             </div>
           ))}
@@ -141,10 +129,7 @@ export function InsuranceBoxPage({ tab }) {
             <BoxIcon name="plus" /><b>Add policy</b><span>Term life, health, accident…</span>
           </button>
         </div>
-        {modal ? <PolicyModal row={modal.id ? modal : null} onClose={() => setModal(null)} onSave={(row) => {
-          const next = modal.id ? rows.map((r) => (r.id === modal.id ? { ...r, ...row } : r)) : [...rows, { ...row, id: `temp_${Date.now()}` }]
-          persistRows(next)
-        }} /> : null}
+        {modal ? <PolicyModal row={modal.id ? modal : null} onClose={() => setModal(null)} onSave={(form) => saveRow('insurance', modal.id ? modal : null, form).then(done)} /> : null}
       </>
     )
   }
@@ -221,7 +206,7 @@ function PolicyModal({ row, onClose, onSave }) {
 }
 
 export function ProfileBoxPage() {
-  const { persist, S, owned, data, reload, canWrite, loadError, isAdminMode } = usePlan()
+  const { saveRow, removeRow, S, owned, data, reload, canWrite, loadError, isAdminMode } = usePlan()
   const { user } = useAuth()
   const adminUser = useAdminUser()
   const navigate = useNavigate()
@@ -283,14 +268,15 @@ export function ProfileBoxPage() {
           </div>
           <div className="tw">
             <table className="t">
-              <thead><tr><th>Name</th><th>Relation</th><th className="num">Age</th><th className="num">Income</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Relation</th><th className="num">Age</th><th className="num">Income</th><th className="num">Works till</th><th /></tr></thead>
               <tbody>
                 {household.length ? household.map((m) => (
                   <tr key={m.id}>
                     <td className="nm">{m.n}</td>
                     <td>{m.rel}</td>
-                    <td className="num">{m.age}</td>
+                    <td className="num">{m.age || '–'}</td>
                     <td className="num">{amt(m.income)}</td>
+                    <td className="num">{m.income > 0 ? m.workTill : '–'}{m.income > 0 && m.assumed ? <span className="ss">assumed</span> : null}</td>
                     <td>
                       <button type="button" className="link" onClick={() => {
                         if (!owned) { navigate('?signin=1'); return }
@@ -298,13 +284,12 @@ export function ProfileBoxPage() {
                       }}>Edit</button>
                       <button type="button" className="link red" onClick={async () => {
                         if (!owned) { navigate('?signin=1'); return }
-                        const next = household.filter((x) => x.id !== m.id)
-                        await persist('fp', { S: { ...S, household: next } })
+                        if (await removeRow('household', m)) toast.success('Saved')
                       }}>Remove</button>
                     </td>
                   </tr>
                 )) : (
-                  <tr><td colSpan={5} className="muted" style={{ padding: 18 }}>{owned ? 'None added. Family members feed Work Assets and the life-cover check.' : 'Sign in to add family members saved on your plan.'}</td></tr>
+                  <tr><td colSpan={6} className="muted" style={{ padding: 18 }}>{owned ? 'None added. Family members feed Work Assets and the life-cover check.' : 'Sign in to add family members saved on your plan.'}</td></tr>
                 )}
               </tbody>
             </table>
@@ -325,8 +310,7 @@ export function ProfileBoxPage() {
         </Modal>
       ) : null}
       {member ? <FamilyModal row={member.id ? member : null} onClose={() => setMember(null)} onSave={async (row) => {
-        const next = member.id ? household.map((m) => (m.id === member.id ? { ...m, ...row } : m)) : [...household, { ...row, id: `hh-${Date.now()}` }]
-        const ok = await persist('fp', { S: { ...S, household: next } })
+        const ok = await saveRow('household', member.id ? member : null, member.id ? row : { g: S.gSal, ...row })
         if (ok) { toast.success('Saved'); setMember(null) }
       }} /> : null}
     </>
@@ -334,7 +318,8 @@ export function ProfileBoxPage() {
 }
 
 function FamilyModal({ row, onClose, onSave }) {
-  const [form, setForm] = useState({ n: row?.n || '', rel: row?.rel || 'Spouse', age: row?.age || '', income: row?.income || '', workTill: row?.workTill || '' })
+  const [form, setForm] = useState({ n: row?.n || '', rel: row?.rel || 'Spouse', age: row?.age || '', income: row?.income || '', workTill: row && !row.assumed ? row.workTill : '' })
+  const till = Number(form.workTill) || defaultWorkTill(form.age)
   return (
     <Modal title={row ? 'Edit family member' : 'Add a family member'} onClose={onClose} foot={(
       <>
@@ -342,7 +327,10 @@ function FamilyModal({ row, onClose, onSave }) {
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         <button type="button" className="btn pri" onClick={() => {
           if (!form.n) { toast.error('Enter a name'); return }
-          onSave({ ...form, age: Number(form.age) || 0, income: Number(form.income) || 0, workTill: Number(form.workTill) || 0 })
+          const [age, income] = [Number(form.age) || 0, Number(form.income) || 0]
+          if (!(age >= 0 && age <= 120)) { toast.error('Check their age'); return }
+          if (income > 0 && !(till > age && till <= 120)) { toast.error('The age they work till must be above their age now'); return }
+          onSave({ ...form, age, income, workTill: income > 0 ? till : Number(form.workTill) || 0 })
         }}>Save</button>
       </>
     )}
@@ -356,12 +344,21 @@ function FamilyModal({ row, onClose, onSave }) {
         </Field>
         <Field label="Age"><input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></Field>
         <Field label="Income a year"><input type="number" value={form.income} onChange={(e) => setForm({ ...form, income: e.target.value })} /></Field>
+        {Number(form.income) > 0 ? <Field label="Works till age" full hint={`Their own age when this income stops. ${form.workTill ? '' : `${till} is used if you leave it blank.`}`}><input type="number" placeholder={String(defaultWorkTill(form.age))} value={form.workTill} onChange={(e) => setForm({ ...form, workTill: e.target.value })} /></Field> : null}
       </div>
     </Modal>
   )
 }
 
 const EMPTY_PROFILE = Object.freeze({})
+const RATE_FIELDS = {
+  assetGrowthRate: 'asset_growth_rate',
+  incomeGrowthRate: 'income_growth_rate',
+  inflationRate: 'inflation_rate',
+  equityGrowthRate: 'equity_growth_rate',
+  debtGrowthRate: 'debt_growth_rate',
+  lifespanYears: 'lifespan_years',
+}
 
 export function AssumptionsBoxPage() {
   const { data, saveAssumptions, view, owned, canWrite, loadError } = usePlan()
@@ -371,6 +368,7 @@ export function AssumptionsBoxPage() {
     : 'guest'
   const profileRef = useRef(profile)
   profileRef.current = profile
+  const shown = useRef({})
 
   const [values, setValues] = useState({
     assetGrowthRate: '',
@@ -382,14 +380,8 @@ export function AssumptionsBoxPage() {
   })
   useEffect(() => {
     const next = profileRef.current
-    setValues({
-      assetGrowthRate: asPctValue(next.asset_growth_rate),
-      incomeGrowthRate: asPctValue(next.income_growth_rate),
-      inflationRate: asPctValue(next.inflation_rate),
-      equityGrowthRate: asPctValue(next.equity_growth_rate),
-      debtGrowthRate: asPctValue(next.debt_growth_rate),
-      lifespanYears: next.lifespan_years || '',
-    })
+    shown.current = Object.fromEntries(Object.entries(RATE_FIELDS).map(([key, field]) => [key, key === 'lifespanYears' ? next[field] || '' : percentOf(next[field]) ?? '']))
+    setValues(shown.current)
   }, [profileStamp])
   const adv = view === 'advisor'
   const row = (label, key, unit = '%') => (
@@ -408,7 +400,7 @@ export function AssumptionsBoxPage() {
   const savedRow = (label, value) => (
     <div className="check" key={label}>
       <span style={{ flex: 1 }}>{label}</span>
-      <b>{value == null || value === '' ? '–' : `${value}%`}</b>
+      <b>{value === 'plan' ? 'Plan rate' : value == null || value === '' ? '–' : `${value}%`}</b>
     </div>
   )
   const assetRates = uniqueSavedRates(data.assets?.ROWS, (r) => r.cat || r.name, (r) => r.ret)
@@ -420,18 +412,22 @@ export function AssumptionsBoxPage() {
       <Head title="Growth assumptions" sub="One set of rates used on every page." acts={adv ? <button type="button" className="btn pri" onClick={() => {
         if (!owned) { toast.error('Sign in to save your plan'); return }
         if (!canWrite) { toast.error(loadError || 'Plan is still loading. Nothing was saved.'); return }
-        saveAssumptions({
-          assetGrowthRate: Number(values.assetGrowthRate) / 100,
-          incomeGrowthRate: Number(values.incomeGrowthRate) / 100,
-          inflationRate: Number(values.inflationRate) / 100,
-          equityGrowthRate: Number(values.equityGrowthRate) / 100,
-          debtGrowthRate: Number(values.debtGrowthRate) / 100,
-          lifespanYears: Number(values.lifespanYears) || profile.lifespan_years,
-        })
+        // Only what was changed here, so a rate someone else has just updated is left alone.
+        const edited = {}
+        for (const [key, field] of Object.entries(RATE_FIELDS)) {
+          if (String(values[key]) === String(shown.current[key])) continue
+          const n = Number(values[key])
+          if (key !== 'lifespanYears' && !Number.isFinite(percentInput(values[key] === '' ? NaN : values[key], { min: 0 }))) { toast.error(RATE_HELP.replace('−100', '0')); return }
+          if (values[key] === '' || !Number.isFinite(n) || n < 0) { toast.error('Check the rates and try again'); return }
+          edited[field] = key === 'lifespanYears' ? n : toFraction(n)
+        }
+        saveAssumptions(edited)
       }}>Save assumptions</button> : null} />
       <div className={`callout ${adv ? 'adv' : ''}`}>
         {adv ? <><b>Advisor view:</b> general rates save to this plan. Category rates stay on each saved holding, goal and expense.</> : 'These rates come from the saved profile and from rates stored on each holding, goal and expense.'}
       </div>
+      <RateNote rows={Object.entries(RATE_FIELDS).map(([key, field]) => ({ key, check: key !== 'lifespanYears' && unclearFraction(profile[field]) }))} nameOf={(r) => ({ assetGrowthRate: 'investments', incomeGrowthRate: 'salary', inflationRate: 'inflation', equityGrowthRate: 'equity', debtGrowthRate: 'debt' })[r.key]} />
+      <RateNote rows={[...(data.assets?.ROWS || []), ...(data.goals?.ROWS || [])]} nameOf={(r) => r.name} confirm />
       <div className="body box-asm-grid">
         <div className="card fill asm">
           <h3 style={{ marginBottom: 4 }}>General</h3>

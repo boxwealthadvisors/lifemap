@@ -16,7 +16,7 @@ export default function BoxShell({ children, tab, onTab, onNavigate, onExit, acc
   const navigate = useNavigate()
   const { user, logout } = useAuth()
   const adminUser = useAdminUser()
-  const { view, setViewMode, persist, data, saving, owned, isAdminMode, canWrite, loadError } = usePlan()
+  const { view, setViewMode, save, data, saving, owned, isAdminMode, canWrite, loadError } = usePlan()
   const { theme, setTheme, resolvedTheme } = useTheme()
   const pageKey = forcedPageKey || pageFromPath(location.pathname)
   const page = BOX_PAGES[pageKey] || BOX_PAGES.fp
@@ -81,7 +81,8 @@ export default function BoxShell({ children, tab, onTab, onNavigate, onExit, acc
       toast.error(loadError || 'Plan is still loading. Nothing was saved.')
       return
     }
-    const ok = await persist('fp', data.fp)
+    // Every edit is saved as it is made, so this only confirms what the server holds.
+    const ok = await save(null)
     if (ok) toast.success('Your plan is saved')
   }
 

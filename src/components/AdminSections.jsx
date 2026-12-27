@@ -125,7 +125,7 @@ const ACTIVITY_ACTIONS = [
   'password_reset_requested', 'password_reset', 'password_changed', 'invite_accepted',
   'sessions_revoked_all', 'profile_email_changed',
   'totp_enabled', 'totp_disabled',
-  'plan_view', 'plan_edit', 'plan_row_restored',
+  'plan_view', 'plan_edit', 'plan_row_restored', 'asset_total_confirmed', 'asset_total_corrected',
   'client_created', 'client_updated', 'client_deleted', 'client_restored',
   'client_transferred', 'client_transferred_out', 'client_reset_link_sent',
   'admin_created', 'admin_updated', 'admin_deactivated', 'admin_deleted', 'admin_restored',

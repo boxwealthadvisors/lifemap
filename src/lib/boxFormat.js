@@ -1,3 +1,5 @@
+import { paymentsPerYear } from '../../shared/finance/planLoan.js'
+
 export function inr(n) {
   n = Math.round(Number(n) || 0)
   const neg = n < 0
@@ -21,8 +23,9 @@ export function amt(n) {
   const neg = n < 0
   const a = Math.abs(n)
   let s
-  if (a >= 1e7) s = '₹' + trim(a / 1e7, a >= 1e9 ? 0 : 2) + ' Cr'
-  else if (a >= 1e5) s = '₹' + trim(a / 1e5, a >= 1e6 ? 1 : 2) + ' lakh'
+  // The next unit starts where rounding would reach it, so 99.99 lakh reads as 1 Cr, never "100 lakh".
+  if (a >= 99.95e5) s = a >= 1e9 ? inr(a / 1e7) + ' Cr' : '₹' + trim(a / 1e7, 2) + ' Cr'
+  else if (a >= 99999.5) s = '₹' + trim(a / 1e5, a >= 1e6 ? 1 : 2) + ' lakh'
   else s = inr(a)
   return (neg ? '−' : '') + s
 }
@@ -42,25 +45,11 @@ export function thisYear() {
 }
 
 export function sipMonthly(sip, freq) {
-  const amount = Number(sip) || 0
-  const k = String(freq || 'Monthly').toLowerCase()
-  if (k === 'weekly') return (amount * 52) / 12
-  if (k === 'fortnightly') return (amount * 26) / 12
-  if (k === 'quarterly') return amount / 3
-  if (k === 'half-yearly' || k === 'semi-annually') return amount / 6
-  if (k === 'annually' || k === 'yearly' || k === 'annual') return amount / 12
-  return amount
+  return (Number(sip) || 0) * paymentsPerYear(freq) / 12 // A one-time purchase is not a monthly habit.
 }
 
 export function monthlyOf(amount, freq) {
-  const n = Number(amount) || 0
-  const k = String(freq || 'Monthly').toLowerCase()
-  if (k === 'weekly') return (n * 52) / 12
-  if (k === 'fortnightly') return (n * 26) / 12
-  if (k === 'quarterly') return n / 3
-  if (k === 'half-yearly' || k === 'semi-annually') return n / 6
-  if (k === 'annually' || k === 'yearly' || k === 'annual') return n / 12
-  return n
+  return (Number(amount) || 0) * (paymentsPerYear(freq) || 1) / 12
 }
 
 export const COLORS = ['#2F6FDE', '#2A9D8F', '#E9A23B', '#D64545', '#7C5CD6', '#2A9DCE', '#D65A31', '#5A9E3D']

@@ -1,4 +1,7 @@
 import { useLifeSheetStore } from '../store/enhanced-store'
+import { paymentsPerYear, planLoan } from '../../shared/finance/planLoan.js'
+import { memberWorkEnd } from '../../shared/finance/household.js'
+import { fractionOf, percentOf } from '../../shared/finance/rates.js'
 
 export const FREQ_PER_YEAR = {
   Weekly: 52,
@@ -22,10 +25,7 @@ export function num(v, fallback = 0) {
 
 export function annualAmount(expense) {
   const amount = num(expense?.amount ?? expense?.amt)
-  const freqRaw = String(expense?.frequency || expense?.freq || 'Monthly').trim()
-  const freq = Object.keys(FREQ_PER_YEAR).find((k) => k.toLowerCase() === freqRaw.toLowerCase()) || freqRaw
-  const per = FREQ_PER_YEAR[freq]
-  return amount * (Number.isFinite(per) ? per : 12)
+  return amount * (paymentsPerYear(expense?.frequency || expense?.freq) || 1)
 }
 
 export function asList(data, ...keys) {
@@ -39,14 +39,13 @@ export function asList(data, ...keys) {
 
 export function livingExpensesPresentValue(list, age, lifespan, inflation) {
   const years = Math.max(0, Math.round(num(lifespan, 85) - num(age, 32)))
-  const inf = inflation > 1 ? inflation / 100 : num(inflation, 0.06)
+  const inf = fractionOf(inflation) ?? 0.06
   let pv = 0
   fpLivingExpenses(list).forEach((expense) => {
     const start = num(expense.start_age ?? expense.from, age)
     const end = num(expense.end_age ?? expense.to, lifespan)
     const annual = annualAmount(expense)
-    const personal = num(expense.personal_inflation ?? expense.inf, inf)
-    const growth = personal > 1 ? personal / 100 : personal
+    const growth = fractionOf(expense.personal_inflation) ?? inf
     for (let t = 0; t < years; t++) {
       const at = num(age) + t
       if (at < start || at > end) continue
@@ -80,12 +79,28 @@ export function fpEditableExpenses(list) {
   return asList(list, 'expenses').filter((row) => !isLoanLinked(row) && !isInsuranceLinked(row))
 }
 
-function loanEndYear(loan) {
-  const raw = loan?.end_date || loan?.end
-  if (!raw) return null
-  if (typeof raw === 'number' && raw > 1900) return raw
-  const match = String(raw).match(/^(\d{4})/)
-  return match ? Number(match[1]) : null
+/** A loan as the server sends it, in the shape planLoan() takes. Detailed-register loans bring their own share and schedule. */
+export function planLoanOf(l) {
+  const own = Object.hasOwn(l, 'plan_principal')
+  return {
+    id: l.id,
+    n: l.loanName || l.name || l.type || 'Loan',
+    v: num(own ? l.plan_principal : l.principal_outstanding ?? l.amount),
+    emi: num(own ? l.plan_emi : l.emi),
+    freq: own ? 'Monthly' : l.frequency || l.freq || 'Monthly',
+    rate: num(l.rate ?? l.interestRate),
+    end: l.end_date || null,
+    schedule: l.plan_schedule || null,
+  }
+}
+
+/** Years from now until a goal's money is needed: its calendar year when saved, otherwise its age. */
+export function goalYears(g, age) {
+  const now = new Date().getFullYear()
+  const year = num(g.target_year ?? g.targetYear) || num(String(g.target_date || '').slice(0, 4))
+  if (year) return Math.max(0, Math.round(year - now))
+  const at = num(g.target_age ?? g.custom_data?.lifemap?.at)
+  return at && age ? Math.max(0, Math.round(at - age)) : 5
 }
 
 export function splitAssets(assets) {
@@ -98,6 +113,7 @@ export function splitAssets(assets) {
     .reduce((s, a) => s + num(a.current_value ?? a.val), 0)
   return { financial, personal, total: financial + personal }
 }
+
 
 export function isCashCategory(cat) {
   return /cash/i.test(String(cat || ''))
@@ -151,11 +167,12 @@ export function isFutureStart(raw) {
   return d.getTime() > today.getTime()
 }
 
-/* Cash on the register is one shared 0% pool, including every Cash-category row. */
+/* Cash on the register is one shared 0% pool, including every Cash-category row held today. Cash with a later start date is
+   savings to be moved then: it is not in today's total, and moving it from this pool to itself changes nothing. */
 export function cashHoldings(assets) {
   return asList(assets, 'assets')
     .filter((a) => isCashCategory(a.category || a.custom_data?.cat || a.cat))
-    .filter((a) => (a.tag || '') !== 'Personal')
+    .filter((a) => (a.tag || '') !== 'Personal' && !isFutureStart(assetStartRaw(a)))
     .reduce((s, a) => s + num(a.current_value ?? a.val), 0)
 }
 
@@ -200,9 +217,7 @@ export function incomeFundRows(assets) {
       const incFrom = calendarYearsFromNow(a.income_start_date ?? cd.incomeStartDate)
       const incTo = calendarYearsFromNow(a.income_end_date ?? cd.incomeEndDate)
       const expY = calendarYearsFromNow(a.sip_expiry_date ?? cd.sipExpiryDate)
-      const retRaw = a.expected_return ?? cd.expectedReturn
-      const retN = Number(retRaw)
-      const ret = Number.isFinite(retN) ? (retN > 0 && retN <= 1 ? retN * 100 : retN) : 4.4
+      const ret = percentOf(a.expected_return) ?? 4.4
       const startRaw = assetStartRaw(a)
       const startY = assetStartYear(startRaw)
       const amount = num(a.current_value ?? a.val)
@@ -213,9 +228,10 @@ export function incomeFundRows(assets) {
         buy: future ? amount : 0,
         ret,
         sip: num(a.sip_amount ?? cd.sipAmount ?? a.sip),
-        per: ({ Monthly: 12, Quarterly: 4, 'Half-yearly': 2, Yearly: 1, 'One-time': 0 }[a.sip_frequency || cd.sipFrequency || a.freq] || 0),
+        per: paymentsPerYear(a.sip_frequency || cd.sipFrequency || a.freq || 'One-time'),
         sipRun: expY == null ? null : Math.max(0, expY),
         inc: num(a.income_amount ?? cd.incomeAmount ?? a.inc),
+        guaranteed: cd.incomeGuaranteed === true,
         incFrom: incFrom == null ? 999 : incFrom,
         incTo: incTo == null ? -1 : incTo,
         matY: matY == null ? Infinity : matY,
@@ -237,10 +253,7 @@ export function plannedGrowRows(assets) {
       const startY = assetStartYear(startRaw)
       const v = num(a.current_value ?? a.val)
       if (!isFutureStart(startRaw) || v <= 0) return null
-      const retRaw = a.expected_return ?? a.custom_data?.expectedReturn
-      const retN = Number(retRaw)
-      const ret = Number.isFinite(retN) ? (retN > 0 && retN <= 1 ? retN * 100 : retN) : 11
-      return { y: startY, v, ret }
+      return { y: startY, v, ret: percentOf(a.expected_return) } // no rate of its own: the plan's
     })
     .filter(Boolean)
 }
@@ -273,10 +286,11 @@ export function combinedAssets(profile, assetRows) {
   const split = splitAssets(assetRows)
   const lumpTotal = num(profile?.total_asset_gross_market_value)
   const lumpPersonal = num(profile?.personal_asset_value)
-  const lumpFinancial = Math.max(0, lumpTotal - lumpPersonal)
+  // The total includes personal items, so a listed one must not also stay inside the financial part.
+  const personal = floorLump(lumpPersonal, split.personal)
   return {
-    financial: floorLump(lumpFinancial, split.financial),
-    personal: floorLump(lumpPersonal, split.personal),
+    financial: floorLump(unassignedOf(lumpTotal, personal), split.financial),
+    personal,
     unassigned: unassignedOf(lumpTotal, split.total),
     itemised: split.total,
   }
@@ -354,6 +368,7 @@ export function publishPlanToStore({
   })
   const household = parseHousehold(profile?.household)
 
+  const loanCosts = asList(loans, 'loans').map((loan) => planLoan(planLoanOf(loan), { horizon: years + 1 }))
   const portfolioSeries = {}
   const incomeSeries = {}
   const expenseSeries = {}
@@ -370,9 +385,7 @@ export function publishPlanToStore({
         initial: num(asset.current_value),
         sip: num(asset.sip_amount ?? extra.sipAmount),
         freq: asset.sip_frequency || extra.sipFrequency || '',
-        rate: num(asset.expected_return ?? extra.expectedReturn, assetGrowth * 100) > 1
-          ? num(asset.expected_return ?? extra.expectedReturn, assetGrowth * 100) / 100
-          : num(asset.expected_return ?? extra.expectedReturn, assetGrowth),
+        rate: fractionOf(asset.expected_return) ?? assetGrowth,
         years: yearOffset,
         expiry: asset.sip_expiry_date || extra.sipExpiryDate || '',
       })
@@ -391,18 +404,15 @@ export function publishPlanToStore({
     workRows.forEach((row) => {
       const endAge = num(row.endAge ?? row.end, 65)
       if (at <= endAge) {
-        const growth = num(row.growthRate ?? row.g, 5)
-        const rate = growth > 1 ? growth / 100 : growth
+        const rate = fractionOf(row.growthRate) ?? 0.05
         income += num(row.amount ?? row.amt) * Math.pow(1 + rate, yearOffset)
       }
     })
     household.forEach((row) => {
-      const till = num(row.workTill ?? row.work_till, workTillAge)
+      const { age: own, till } = memberWorkEnd(row, { age, workTill: workTillAge })
       const amt = num(row.income)
-      if (amt > 0 && at <= till) {
-        const growth = num(row.g ?? row.growth, incomeGrowth * 100)
-        const rate = growth > 1 ? growth / 100 : growth
-        income += amt * Math.pow(1 + rate, yearOffset)
+      if (amt > 0 && own + yearOffset <= till) {
+        income += amt * Math.pow(1 + num(row.g ?? row.growth, incomeGrowth * 100) / 100, yearOffset)
       }
     })
     incomeSeries[year] = Math.round(income)
@@ -413,19 +423,12 @@ export function publishPlanToStore({
       const end = num(expense.end_age, lifespan)
       const at = age + yearOffset
       if (at < start || at > end) return
-      const inf = num(expense.personal_inflation, inflation)
-      const rate = inf > 1 ? inf / 100 : inf
+      const rate = fractionOf(expense.personal_inflation) ?? inflation
       living += annualAmount(expense) * Math.pow(1 + rate, yearOffset)
     })
     expenseSeries[year] = Math.round(living)
 
-    emiSeries[year] = Math.round(
-      loanRows.reduce((sum, loan) => {
-        const until = loanEndYear(loan)
-        if (until && year > until) return sum
-        return sum + num(loan.emi) * 12
-      }, 0)
-    )
+    emiSeries[year] = Math.round(loanCosts.reduce((sum, plan) => sum + (plan.years[yearOffset]?.paid || 0), 0))
   }
 
   store.setDetailAssets(portfolioSeries)

@@ -246,9 +246,9 @@ RETURNING id;
 | `current_value` | market value |
 | `category` | form: Equity MF, FD, Real estate, … |
 | `sip_amount`, `sip_frequency`, `sip_expiry_date` | SIP |
-| `expected_return` | **decimal** (0.12 not 12) |
+| `expected_return` | **decimal** (0.12 not 12). Blank = follow the plan's rate; 0 = really 0% |
 | `notes` | |
-| `custom_data` | jsonb; UI also stores `goalEarmarks: [{ goalId, goalName, percent }]` |
+| `custom_data` | jsonb; UI also stores `goalEarmarks: [{ goalId, goalName, percent }]`. The server checks ids, ownership and that one asset is never over 100% |
 
 ### 4.6 `work_assets` (income streams, not salary)
 
@@ -278,14 +278,14 @@ Salary itself is `financial_profile.current_annual_gross_income`. This table is 
 |---|---|
 | `name`, `lender`, `type` | |
 | `principal_outstanding` (prefer) or `amount` | outstanding |
-| `emi`, `rate` (decimal), `frequency` | usually Monthly |
+| `emi`, `rate` (yearly **percent**: `8.4`, not `0.084`), `frequency` | usually Monthly |
 | `start_date`, `end_date`, `emi_day`, `prepay_allowed`, `notes` | |
 
 Creating a loan via the API also creates a linked `financial_expense` with `loan_id` (the EMI). If you insert loans **and** EMI rows yourself, do **one** of: insert loan only and let the app/API create the EMI, **or** insert both and set `financial_expense.loan_id`. Never import the same EMI twice.
 
 ### 4.9 `planned_loan` (not yet taken)
 
-`lender`, `name`, `type`, `principal`, `rate` (decimal), `emi`, `frequency`, `start_year`, `notes`.
+`lender`, `name`, `type`, `principal`, `rate` (yearly **percent**, like `financial_loan`), `emi`, `frequency`, `start_year`, `notes`.
 
 ### 4.10 `financial_expense` (living costs)
 
@@ -296,7 +296,7 @@ Creating a loan via the API also creates a linked `financial_expense` with `loan
 | `amount` | per frequency period, not always annual |
 | `frequency` | `Monthly`, `Quarterly`, `Yearly`, `Annually`, `Half-yearly`, `Semi-Annually`, `Weekly`, `Fortnightly` |
 | `need_type` / `tag_for` | `Need` \| `Want` \| `Saving` |
-| `personal_inflation` | **decimal** |
+| `personal_inflation` | **decimal**. Blank = follow the plan's inflation |
 | `start_age`, `end_age` | life window |
 | `payment_from`, `notes` | |
 | `loan_id` | set only for auto EMI rows |
@@ -375,6 +375,7 @@ Password: at least 12 characters, mixed, unique per user. Do not use a shared pa
 
 If the dump says `8` or `8%` for growth/inflation/return, store `0.08`.  
 If the dump already looks like `0.08`, keep it.  
+Loan rates are the exception: they are stored as percent (`8.4`). The importer refuses a bare loan rate below 1, because `0.084` could mean either. Ask Arun, then write `8.4`.  
 `financial_goal.inflation_pct` is the awkward one: the UI often stores **6** meaning 6%, not 0.06. When unsure, look at existing rows: `SELECT inflation_pct FROM financial_goal LIMIT 5`.
 
 ### 5.5 Money
@@ -408,10 +409,11 @@ Dry-run first, then a 1-client test, then the rest. After import, Arun should:
 | Kind of change | Where |
 |---|---|
 | Copy / charts / registers on FP, Assets, Work, Goals, Loans, Expenses | `src/mockups/lifemap-*.html` then `python scripts/prepare-mockups.py` |
-| Save/load mapping | `src/lib/mockupSync.js` |
+| Load mapping | `src/lib/mockupSync.js` |
+| Saving an edit | `src/lib/planSave.js` (what the app sends) and `backend/lib/planChanges.js` (checks versions, writes all or nothing, moves the asset total). Never send a whole register or compute the total in the browser |
 | Insurance / Profile / Growth / Admin UI | `src/pages/*.jsx`, `src/components/` |
 | API / validation | `backend/routes/financial.js`, `backend/routes/admin.js`, `backend/routes/auth.js` |
-| New DB columns | add `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` to `backend/scripts/ensure-lifemap-mockup-schema.js` (runs on API boot). Never a destructive init script |
+| New DB columns | add `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` to `backend/scripts/ensure-lifemap-mockup-schema.js` (run it before deploying; production start-up does not create tables and refuses to start if one is missing). Never a destructive init script |
 | Frontend API URL | Render **frontend** env `VITE_API_URL`, then **rebuild** frontend |
 
 Git: push `main` to `https://github.com/boxwealthadvisors/lifemap.git`. Render auto-deploys.
@@ -430,7 +432,7 @@ Backend:
 
 Leave `lifemaps-db` alone when changing Git.
 
-Admin editing a client uses the **same mockup UI** as the client (`MockupHost` + admin financial APIs). Do not revive the old React `AdminAssetsPage` path for that.
+Admin editing a client uses the **same UI** as the client (`BoxApp` + admin financial APIs). Do not revive the old React `AdminAssetsPage` path for that.
 
 ---
 
@@ -445,6 +447,10 @@ Create user (admin): `POST /api/admin/users` `{ email, password, name }` — set
 Public signup: `POST /api/otp` `{ email }`, then `POST /api/register` `{ email, name, password, otp }`. Self-serve users have `admin_id` NULL.
 
 Then plan data: either SQL, or `/api/admin/financial/...` with `?userId=<id>` and the admin token (see `src/services/api.js` `*ForUser` methods).
+
+Every register row comes back with a `row_version`. Send it back when you change or delete that row; a 409 means someone changed it since you read it. A new full row posted by a script needs `row_version: null`, otherwise the API takes it for an old copy of the app and refuses it. Do not send asset totals: the API moves them with the assets.
+
+`POST /plan-changes` bodies that carry a decimal rate also need `format: 6`, or they are refused as coming from an out-of-date app. Rates that could be read two ways (such as 0.5) are refused on the single-row routes. Units for every rate column are in `shared/finance/rates.js`; what a loan costs each year is in `shared/finance/planLoan.js`, used by the register and the plan alike. Budget, savings and affordability figures use what loans really take in the next 12 months (`position.emiYear`), never EMI × 12; the contract EMI is shown beside it when the two differ. Never bulk-correct old rates: unclear ones are marked on screen for a person to confirm.
 
 ---
 

@@ -3,8 +3,10 @@ import { toast } from 'sonner'
 import { useAuth } from './AuthContext'
 import { useAdminUser } from './AdminUserContext'
 import ApiService from '../services/api'
-import { emptyMockupState, loadMockupState, saveMockupState } from '../lib/mockupSync'
+import { emptyMockupState, loadMockupState } from '../lib/mockupSync'
+import { createSaver, editOf, onLatest, ratesOf, removalOf } from '../lib/planSave'
 import { asList } from '../lib/planLinks'
+import { recoveredText, saveNotes } from '../lib/pendingSaves'
 import { runPlan, currentPosition, yearRows } from '../lib/planEngine'
 import { PlanContext } from './planStore'
 
@@ -27,6 +29,7 @@ function ownerKeyOf(isAdminMode, userId) {
 function mapInsurance(insRes) {
   return asList(insRes, 'insurance', 'policies', 'data').map((row) => ({
     id: row.id,
+    version: row.row_version,
     policyType: row.policy_type || row.policyType || '',
     cover: Number(row.cover ?? row.cover_amount ?? 0),
     premium: Number(row.premium ?? 0),
@@ -40,20 +43,31 @@ function mapInsurance(insRes) {
 }
 
 export function PlanProvider({ children }) {
-  const { user, isAuthenticated, loading: authLoading } = useAuth()
+  const { user, admin, isAuthenticated, loading: authLoading } = useAuth()
   const adminUser = useAdminUser()
   const isAdminMode = !!adminUser?.userId
   const userId = isAdminMode ? adminUser.userId : (user?.id || null)
   const owned = Boolean(userId)
   const ownerKey = ownerKeyOf(isAdminMode, userId)
-  const syncOpts = useMemo(
-    () => ({ admin: isAdminMode, skipLocalCache: true, strict: true }),
-    [isAdminMode],
-  )
+  // Who is saving and whose plan it is. A save left unanswered is only ever settled by the same person on the same plan.
+  const saveOwner = isAdminMode ? `${admin?.role || 'admin'}:${admin?.id}:${userId}` : ownerKey
+  // One per plan owner, so an unanswered save can never carry over to another person's plan.
+  const saver = useMemo(() => {
+    const staffFor = isAdminMode ? userId : null
+    return { owner: ownerKey, save: createSaver({
+      send: (body) => ApiService.savePlanChanges(body, staffFor),
+      settle: (body) => ApiService.settlePlanChange(body, staffFor),
+      notes: owned ? saveNotes(saveOwner) : null,
+    }) }
+  }, [isAdminMode, userId, owned, ownerKey, saveOwner])
+  const saverRef = useRef(saver)
+  saverRef.current = saver
+  useEffect(() => () => saver.save.close(), [saver])
 
   const [data, setData] = useState(emptyPlan)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [conflict, setConflict] = useState(null)
   const [ready, setReady] = useState(false)
   const [loadError, setLoadError] = useState(null)
   const [boundOwner, setBoundOwner] = useState('guest')
@@ -66,6 +80,7 @@ export function PlanProvider({ children }) {
   })
 
   const genRef = useRef(0)
+  const busyRef = useRef(false)
   const ownerRef = useRef(ownerKey)
   ownerRef.current = ownerKey
 
@@ -80,6 +95,8 @@ export function PlanProvider({ children }) {
     setReady(false)
     setLoadError(null)
     setSaving(false)
+    setConflict(null)
+    busyRef.current = false
     setBoundOwner(nextOwner)
     setLoading(nextOwner !== 'guest')
   }, [])
@@ -93,13 +110,17 @@ export function PlanProvider({ children }) {
       setLoadError(null)
       setLoading(false)
       setBoundOwner('guest')
-      return
+      return true
     }
     setLoading(true)
     setReady(false)
     try {
       const uid = key.slice(key.indexOf(':') + 1)
       const admin = key.startsWith('admin:')
+      // Before anything is shown: a save cut off when LifeMap last closed is settled, so what loads next is final.
+      const found = recoveredText(await saverRef.current.save.recover() || {})
+      if (gen !== genRef.current || ownerRef.current !== key) return false
+      if (found) toast.info(found, { duration: 12000 })
       const opts = { admin, skipLocalCache: true, strict: true }
       const [fp, assets, work, goals, loans, expenses, profileRes, insRes] = await Promise.all([
         loadMockupState('fp', uid, opts),
@@ -118,7 +139,7 @@ export function PlanProvider({ children }) {
       if (!fp || !assets || !work || !goals || !loans || !expenses) {
         throw new Error('Could not load your plan')
       }
-      if (gen !== genRef.current || ownerRef.current !== key) return
+      if (gen !== genRef.current || ownerRef.current !== key) return false
       setData({
         fp: fp || emptyMockupState('fp'),
         assets: assets || emptyMockupState('assets'),
@@ -132,12 +153,14 @@ export function PlanProvider({ children }) {
       setLoadError(null)
       setReady(true)
       setBoundOwner(key)
+      return true
     } catch (error) {
-      if (gen !== genRef.current || ownerRef.current !== key) return
+      if (gen !== genRef.current || ownerRef.current !== key) return false
       setData(emptyPlan())
       setReady(false)
       setLoadError(error.message || 'Could not load your plan')
       toast.error(error.message || 'Could not load your plan')
+      return false
     } finally {
       if (gen === genRef.current && ownerRef.current === key) setLoading(false)
     }
@@ -151,7 +174,8 @@ export function PlanProvider({ children }) {
 
   const canWrite = Boolean(userId) && ready && !loadError && boundOwner === ownerKey && !loading
 
-  const persist = useCallback(async (page, state) => {
+  // Every edit in the app goes through here. `edit` null means nothing was changed: just show what is saved now.
+  const save = useCallback(async (edit) => {
     if (!userId) {
       toast.error('Sign in to save your plan')
       return false
@@ -160,128 +184,46 @@ export function PlanProvider({ children }) {
       toast.error(loadError || 'Plan is still loading. Nothing was saved.')
       return false
     }
-    if (page !== 'fp' && page !== 'insurance' && !Array.isArray(state?.ROWS) && page !== 'loans') {
-      toast.error('Nothing to save')
-      return false
-    }
-    if (page === 'loans' && !Array.isArray(state?.ROWS) && !Array.isArray(state?.PLAN)) {
-      toast.error('Nothing to save')
-      return false
-    }
+    if (busyRef.current) return false // A second tap while the first save is on its way.
     const key = ownerKey
     const gen = genRef.current
+    const current = () => gen === genRef.current && ownerRef.current === key && saver.owner === key
+    busyRef.current = true
     setSaving(true)
+    setConflict(null)
     try {
-      await saveMockupState(page, userId, state, syncOpts)
-      if (gen !== genRef.current || ownerRef.current !== key) return false
-      await loadAll()
-      return gen === genRef.current && ownerRef.current === key
+      if (edit) await saver.save(edit)
+      if (!current()) return false
+      const loaded = await loadAll()
+      return current() && Boolean(edit || loaded)
     } catch (error) {
-      toast.error(error.message || 'Could not save')
+      if (!current()) return false
+      if (error.code === 'CONFLICT' && error.conflicts?.length) setConflict({ edit, conflicts: error.conflicts })
+      else toast.error(error.message || 'Could not save')
+      if (error.code === 'EARLIER_SAVED') await loadAll()
       return false
     } finally {
-      if (gen === genRef.current) setSaving(false)
+      if (gen === genRef.current) {
+        busyRef.current = false
+        setSaving(false)
+      }
     }
-  }, [userId, canWrite, loadError, ownerKey, syncOpts, loadAll])
+  }, [userId, canWrite, loadError, ownerKey, saver, loadAll])
 
-  const saveInsurance = useCallback(async (rows) => {
-    if (!userId) {
-      toast.error('Sign in to save your plan')
-      return false
-    }
-    if (!canWrite) {
-      toast.error(loadError || 'Plan is still loading. Nothing was saved.')
-      return false
-    }
-    if (!Array.isArray(rows)) {
-      toast.error('Nothing to save')
-      return false
-    }
-    const key = ownerKey
-    const gen = genRef.current
-    setSaving(true)
-    try {
-      const existing = data.insurance || []
-      const nextIds = new Set(rows.filter((r) => r.id && !String(r.id).startsWith('temp_')).map((r) => String(r.id)))
-      for (const row of existing) {
-        if (!nextIds.has(String(row.id))) {
-          if (isAdminMode) await ApiService.deleteFinancialInsuranceForUser(row.id, userId)
-          else await ApiService.deleteFinancialInsurance(row.id)
-        }
-      }
-      for (const row of rows) {
-        const payload = {
-          policy_type: row.policyType || 'Other',
-          cover: Number(row.cover) || 0,
-          premium: Number(row.premium) || 0,
-          frequency: row.frequency || 'Yearly',
-          provider: row.provider || null,
-          policy_number: row.policyNumber || null,
-          start_date: row.startDate || null,
-          end_date: row.endDate || null,
-          notes: row.notes || null,
-        }
-        if (row.id && !String(row.id).startsWith('temp_')) {
-          if (isAdminMode) await ApiService.updateFinancialInsuranceForUser(row.id, payload, userId)
-          else await ApiService.updateFinancialInsurance(row.id, payload)
-        } else if (isAdminMode) {
-          await ApiService.createFinancialInsuranceForUser(payload, userId)
-        } else {
-          await ApiService.createFinancialInsurance(payload)
-        }
-      }
-      if (gen !== genRef.current || ownerRef.current !== key) return false
-      await loadAll()
-      return true
-    } catch (error) {
-      toast.error(error.message || 'Could not save insurance')
-      return false
-    } finally {
-      if (gen === genRef.current) setSaving(false)
-    }
-  }, [userId, canWrite, loadError, ownerKey, data.insurance, isAdminMode, loadAll])
-
-  const saveAssumptions = useCallback(async (values) => {
-    if (!userId) {
-      toast.error('Sign in to save your plan')
-      return false
-    }
-    if (!canWrite) {
-      toast.error(loadError || 'Plan is still loading. Nothing was saved.')
-      return false
-    }
-    const key = ownerKey
-    const gen = genRef.current
-    setSaving(true)
-    try {
-      const body = {
-        asset_growth_rate: values.assetGrowthRate,
-        income_growth_rate: values.incomeGrowthRate,
-        inflation_rate: values.inflationRate,
-        equity_growth_rate: values.equityGrowthRate,
-        debt_growth_rate: values.debtGrowthRate,
-        lifespan_years: values.lifespanYears,
-      }
-      const profile = data.profile
-      if (isAdminMode) {
-        if (profile?.id) await ApiService.updateFinancialProfileForUser(profile.id, body, userId)
-        else await ApiService.createFinancialProfileForUser(body, userId)
-      } else if (profile?.id) {
-        await ApiService.updateFinancialProfile(profile.id, body)
-      } else {
-        await ApiService.createFinancialProfile(body)
-      }
-      if (gen !== genRef.current || ownerRef.current !== key) return false
-      await loadAll()
-      toast.success('Assumptions saved')
-      return true
-    } catch (error) {
-      toast.error(error.message || 'Could not save assumptions')
-      return false
-    } finally {
-      if (gen === genRef.current) setSaving(false)
-    }
-  }, [userId, canWrite, loadError, ownerKey, data.profile, isAdminMode, loadAll])
+  const age = Number(data.fp?.S?.age) || 32
+  const saveRow = (register, opened, form) => save(editOf(register, opened, form, { age }))
+  const removeRow = (register, row) => save(removalOf(register, row))
+  const saveAssumptions = async (values) => {
+    const ok = await save(ratesOf(values, data.profile))
+    if (ok) toast.success('Assumptions saved')
+    return ok
+  }
+  const resolveConflict = async (choice) => {
+    const { edit, conflicts } = conflict
+    setConflict(null)
+    if (choice === 'mine' && await save(onLatest(edit, conflicts))) toast.success('Saved')
+    if (choice === 'latest') await loadAll()
+  }
 
   const isolated = boundOwner === ownerKey ? data : emptyPlan()
   const S = isolated.fp?.S || emptyMockupState('fp').S
@@ -310,8 +252,11 @@ export function PlanProvider({ children }) {
     position,
     years,
     reload: loadAll,
-    persist,
-    saveInsurance,
+    save,
+    saveRow,
+    removeRow,
+    conflict,
+    resolveConflict,
     saveAssumptions,
     isAuthenticated: isAuthenticated || isAdminMode,
   }

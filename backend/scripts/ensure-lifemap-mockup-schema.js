@@ -233,6 +233,61 @@ const STATEMENTS = [
     )`,
   `CREATE INDEX IF NOT EXISTS idx_privacy_request_user ON privacy_request(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_privacy_request_status ON privacy_request(status)`,
+  // Evidence for the saved asset total: every change in listed value, every write of the totals, and each
+  // confirmation or correction with who made it. Amounts live here, not in the exported activity_log.
+  `CREATE TABLE IF NOT EXISTS asset_total_event (
+      id BIGSERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE,
+      profile_id INTEGER NOT NULL,
+      kind VARCHAR(20) NOT NULL,
+      asset_id INTEGER,
+      total_before NUMERIC(17,2) NOT NULL,
+      personal_before NUMERIC(17,2) NOT NULL,
+      total_after NUMERIC(17,2) NOT NULL,
+      personal_after NUMERIC(17,2) NOT NULL,
+      saved_total NUMERIC(17,2) NOT NULL,
+      saved_personal NUMERIC(17,2) NOT NULL,
+      listed_total NUMERIC(17,2) NOT NULL,
+      listed_personal NUMERIC(17,2) NOT NULL,
+      unlisted_financial NUMERIC(17,2),
+      unlisted_personal NUMERIC(17,2),
+      actor_role VARCHAR(20) NOT NULL,
+      actor_id INTEGER NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+  `CREATE INDEX IF NOT EXISTS idx_asset_total_event_user ON asset_total_event(user_id, id)`,
+  // One row per save from the app, so a repeated or late request is answered from here instead of being applied twice.
+  // Holds record ids only, no names or amounts. Rows older than 30 days are removed with the client's next save.
+  `CREATE TABLE IF NOT EXISTS plan_change (
+      user_id INTEGER NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE,
+      key VARCHAR(64) NOT NULL,
+      actor_role VARCHAR(20) NOT NULL,
+      actor_id INTEGER NOT NULL,
+      request_hash VARCHAR(64) NOT NULL,
+      response JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, key)
+    )`,
+  // Some databases were created allowing one asset tag, or one custom column, per person and each name only once overall.
+  // Both belong to a person: unique by person and name. Only those wrong rules are dropped. No row is changed or removed.
+  ...[['user_tags', 'tag_name'], ['user_asset_columns', 'column_key']].map(([table, name]) => `DO $$
+    DECLARE wrong RECORD;
+    BEGIN
+      IF to_regclass('public.${table}') IS NULL THEN RETURN; END IF;
+      FOR wrong IN
+        SELECT i.indexrelid::regclass::text AS idx, c.conname FROM pg_index i
+        LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid AND c.conrelid = i.indrelid AND c.contype = 'u'
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+        WHERE i.indrelid = 'public.${table}'::regclass AND i.indisunique AND NOT i.indisprimary AND i.indnkeyatts = 1
+          AND a.attname IN ('user_id', '${name}')
+      LOOP
+        IF wrong.conname IS NOT NULL THEN EXECUTE format('ALTER TABLE public.${table} DROP CONSTRAINT %I', wrong.conname);
+        ELSE EXECUTE 'DROP INDEX ' || wrong.idx; END IF;
+      END LOOP;
+    END
+    $$`),
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_user_tags_user_tag ON user_tags(user_id, tag_name)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_user_asset_columns_user_key ON user_asset_columns(user_id, column_key)`,
   // Legal hold: items with legal_hold = TRUE are skipped by the 90-day purge and cannot be purged manually.
   `ALTER TABLE deleted_items ADD COLUMN IF NOT EXISTS legal_hold BOOLEAN DEFAULT FALSE`,
   `CREATE INDEX IF NOT EXISTS idx_deleted_items_user ON deleted_items((payload->>'user_id'))`,
@@ -279,7 +334,27 @@ export async function ensureLifemapMockupSchema(pool) {
       console.warn('[migrate] skipped:', sql.split('\n')[0], '-', error.message)
     }
   }
+  const missing = await missingFromSchema(pool)
+  if (missing.length) throw new Error('Schema is not ready: ' + missing.join('; '))
   console.log('[migrate] LifeMap mockup field schema ready')
+}
+
+/** What this release needs that the database does not have. Reads the catalogue only. Statements above are skipped on error, so check. */
+export async function missingFromSchema(pool) {
+  const out = []
+  for (const sql of ['SELECT user_id, key, request_hash, response FROM plan_change LIMIT 0', 'SELECT user_id, kind, saved_total, listed_total FROM asset_total_event LIMIT 0', 'SELECT span_years, inflation_pct FROM financial_goal LIMIT 0']) {
+    try { await pool.query(sql) } catch (error) { out.push(error.message) }
+  }
+  for (const [table, name] of [['user_tags', 'tag_name'], ['user_asset_columns', 'column_key']]) {
+    const { rows } = await pool.query(
+      `SELECT array_agg(a.attname::text ORDER BY a.attname) AS cols FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+       WHERE i.indrelid = to_regclass($1) AND i.indisunique AND NOT i.indisprimary GROUP BY i.indexrelid`, ['public.' + table])
+    const { rows: [there] } = await pool.query('SELECT to_regclass($1) IS NOT NULL AS yes', ['public.' + table])
+    if (!there.yes) continue // Made on first use by older set-ups; nothing to repair.
+    if (rows.some(r => r.cols.length === 1)) out.push(`${table} still allows only one row per person or name`)
+    if (!rows.some(r => r.cols.join() === [name, 'user_id'].sort().join())) out.push(`${table} has no unique rule for user_id + ${name} (look for duplicate rows)`)
+  }
+  return out
 }
 
 async function runStandalone() {
