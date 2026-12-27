@@ -44,6 +44,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
   // Blocks password-manager autofill from submitting the form as soon as the modal opens
   const submitArmedRef = useRef(false);
 
+  const startedOnBackdrop = useRef(false);
   const open = controlled ? isOpen : internalOpen;
 
   const resetTransient = () => {
@@ -107,6 +108,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
 
   useEffect(() => {
     if (controlled) return;
+    // Repeated Sign in navigations get a new key even when ?signin=1 is unchanged.
     const params = new URLSearchParams(location.search);
     if (params.get('signup')) {
       prepareOpen('signup');
@@ -116,7 +118,7 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
       setInternalOpen(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlled, location.search]);
+  }, [controlled, location.search, location.key]);
 
   // Shared by the password-only path and the OTP step
   const finishSignIn = async (response) => {
@@ -307,7 +309,16 @@ const AuthModal = ({ isOpen, onClose, onAuthenticated, initialMode, defaultTab }
   const shownError = localError || error;
 
   return (
-    <div className="lm-modal-overlay" onClick={close}>
+    <div
+      className="lm-modal-overlay"
+      onPointerDown={(event) => {
+        // A selection drag from an input can end in a click on the overlay.
+        startedOnBackdrop.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (startedOnBackdrop.current && event.target === event.currentTarget) close();
+      }}
+    >
       <div className="lm-modal" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 8 }}>
           <div>
