@@ -5,7 +5,9 @@ from urllib.parse import urlparse
 
 OUT = Path.home() / 'Downloads/LifeMap-Android-QA'
 API = 'lifemaps-backend-yzb6.onrender.com'
-LOCAL, CONTROL = 'http://127.0.0.1:4410', 'http://127.0.0.1:4411'
+import os
+LOCAL = os.environ.get('LIFEMAP_QA_API', 'http://127.0.0.1:4410')
+CONTROL = os.environ.get('LIFEMAP_QA_CONTROL', 'http://127.0.0.1:4411')
 PASSWORD = 'Synthetic-Pass-42'
 MIME = {'js': 'application/javascript', 'css': 'text/css', 'html': 'text/html', 'png': 'image/png', 'svg': 'image/svg+xml'}
 ROUTES = ['/', '/assets', '/work-assets', '/goals', '/loans', '/expenses', '/insurance', '/profile', '/growth-assumptions', '/privacy-data']
@@ -50,7 +52,7 @@ def handler(apk, state):
     def handle(route):
         req = route.request
         u = urlparse(req.url)
-        if u.hostname == API:
+        if u.hostname == API or (u.hostname in ('127.0.0.1', 'qa.lifemap.local') and u.path.startswith('/api/')):
             if any(part in u.path for part in state.get('fail', ())): return route.abort()
             if req.method not in ('GET', 'OPTIONS'): state.setdefault('writes', []).append((req.method, u.path))
             if req.method == 'POST' and u.path.endswith('/plan-changes'):
@@ -58,7 +60,7 @@ def handler(apk, state):
                 if state.get('lose', 0) > 0:
                     state['lose'] -= 1; route.fetch(url=LOCAL + u.path + ('?' + u.query if u.query else '')); return route.abort()
             return route.fulfill(response=route.fetch(url=LOCAL + u.path + ('?' + u.query if u.query else ''), max_retries=2 if req.method == 'GET' else 0))
-        if u.hostname != 'lifemap.finance': return route.abort()
+        if u.hostname != 'qa.lifemap.local': return route.abort()
         name = 'assets/' + (u.path[1:] if u.path.startswith('/assets/') and '.' in u.path else 'index.html')
         if name not in files: return route.abort()
         route.fulfill(body=files[name], content_type=MIME[name.rsplit('.', 1)[1]])

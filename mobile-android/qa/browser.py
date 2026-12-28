@@ -29,7 +29,7 @@ def page_for(browser, apk, size, tok='', view='simple', state=None, extra=''):
 
 
 def go(p, path='/'):
-    p.goto('https://lifemap.finance' + path)
+    p.goto('https://qa.lifemap.local' + path)
     p.wait_for_selector('main .head', state='attached')
 
 

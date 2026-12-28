@@ -45,7 +45,7 @@ def run(job):
         def shot(p, name):
             if shots: p.screenshot(path=f'{shots}/{tag}-{name}.png')
         def sign_in(p, who, mail):
-            p.goto('https://lifemap.finance/?signin=1')
+            p.goto('https://qa.lifemap.local/?signin=1')
             p.fill('#login-identifier' if p.locator('#login-identifier').count() else '.lm-modal input:not([type=password])', who)
             p.locator('.lm-modal input[type=password]').fill(PASSWORD); p.keyboard.press('Enter')
             p.wait_for_selector('#login-otp'); p.fill('#login-otp', control('/otp?email=' + mail)['code']); p.keyboard.press('Enter')
@@ -58,7 +58,7 @@ def run(job):
             else: p.locator('aside.side button, aside.side a').filter(has_text='FP Calculator' if key == 'fp' else label).first.click()
             p.wait_for_selector('main .head'); p.wait_for_timeout(250)
         def open_client(p, c):
-            p.goto('https://lifemap.finance/admin'); p.locator('tr').filter(has_text=c['email']).locator('td').first.click()
+            p.goto('https://qa.lifemap.local/admin'); p.locator('tr').filter(has_text=c['email']).locator('td').first.click()
             p.wait_for_selector('.lm-admin-plan main .head'); nav(p, 'assets'); p.locator('#tabs button').last.click()
         box = lambda p: p.locator('[data-totals]')
         def is_status(p, s): p.wait_for_selector(f'[data-totals={s}]')
@@ -108,7 +108,7 @@ def run(job):
         prof = api('GET', f"/financial/profile/{legacy['id']}", None, ct)['profile']; ok('client reads the same saved total', float(prof['total_asset_gross_market_value']) == 500000)
 
         c = page(); c.add_init_script(f"if(!sessionStorage.s){{sessionStorage.s=1;{'LifeMapNative.write' if phone else 'localStorage.setItem'}('authToken','{ct}')}}")
-        c.goto('https://lifemap.finance/'); c.wait_for_selector('main .kpis'); c.wait_for_function("()=>/Age \\d|Not before/.test(document.querySelector('main .kpis').innerText)")
+        c.goto('https://qa.lifemap.local/'); c.wait_for_selector('main .kpis'); c.wait_for_function("()=>/Age \\d|Not before/.test(document.querySelector('main .kpis').innerText)")
         ok('client and advisor see the same plan figures', c.locator('.kpis').inner_text() == mine, f"{mine!r} {c.locator('.kpis').inner_text()!r}")
 
         # An older app lowers the asset and then writes the old total back: the asset's own change already moved the total, and the old one is refused.
@@ -118,7 +118,7 @@ def run(job):
         set_totals(legacy['id'], 500000, 0, ct)
         # What v0.4 and older could leave behind: the asset fell to 2,20,000 from 3,20,000 and was recorded, the total never followed.
         control(f"/missed?asset={legacy['assets'][0]}&from=320000&to=220000"); control('/age')
-        c.goto('https://lifemap.finance/assets'); is_status(c, 'recorded')
+        c.goto('https://qa.lifemap.local/assets'); is_status(c, 'recorded')
         ok('a missed reduction is proven to the rupee', '₹1,00,000 too high' in box(c).inner_text(), box(c).inner_text()); shot(c, 'recorded')
         box(c).locator('button').click(); ok('its correction is preselected', c.locator('.modal input:checked').count() == 1 and 'New total: ₹4,00,000' in c.locator('.modal').inner_text(), c.locator('.modal').inner_text())
         confirm(c); settled(c); ok('client applies the exact correction, lump sum kept', saved(legacy) == (400000, 0) and len(events(legacy, 'corrected')) == 1, saved(legacy))

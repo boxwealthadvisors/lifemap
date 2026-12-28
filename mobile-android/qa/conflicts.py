@@ -57,7 +57,7 @@ def run(job):
             assert value, f'after {len(done)}: FAILED {name} {note}'
             done.append(name)
         def show(reg):
-            p.goto('https://lifemap.finance' + REG[reg][0]); p.wait_for_selector('main .head')
+            p.goto('https://qa.lifemap.local' + REG[reg][0]); p.wait_for_selector('main .head')
             # Only the detailed view lists every income and goal with Remove.
             if p.evaluate("v => { const was = localStorage.lifemap_view || 'simple'; localStorage.lifemap_view = v; return was !== v }", 'advisor' if reg in ('work', 'goals') else 'simple'):
                 p.reload(); p.wait_for_selector('main .head')
@@ -142,17 +142,17 @@ def run(job):
         ok('Save my plan on an old screen overwrites nothing', not state['writes'] and total() == 900000 and 'Third' in have('goals') and 'Third' in p.locator('#content').inner_text(), state['writes'])
 
         # Plan details and assumptions: different fields merge, the same field is shown.
-        p.goto('https://lifemap.finance/growth-assumptions'); p.wait_for_selector('main input'); p.wait_for_timeout(300)
+        p.goto('https://qa.lifemap.local/growth-assumptions'); p.wait_for_selector('main input'); p.wait_for_timeout(300)
         save([], staff, Q, profile=dict(values=dict(inflation_rate=0.05), expected=dict(inflation_rate=0.06)))
         i = p.evaluate("()=>[...document.querySelectorAll('main input')].findIndex(i=>Number(i.value)===10)"); p.locator('main input').nth(i).fill('11')
         p.locator('main .btn.pri').last.click(); p.wait_for_timeout(700); r = prof()
         ok('assumptions: my rate and the advisor’s rate are both kept', (float(r['asset_growth_rate']), float(r['inflation_rate'])) == (0.11, 0.05), (r['asset_growth_rate'], r['inflation_rate']))
-        p.goto('https://lifemap.finance/'); p.wait_for_selector('main .kpis'); p.get_by_text('Change', exact=True).first.click(); p.wait_for_selector('.ov input')
+        p.goto('https://qa.lifemap.local/'); p.wait_for_selector('main .kpis'); p.get_by_text('Change', exact=True).first.click(); p.wait_for_selector('.ov input')
         save([], staff, Q, profile=dict(values=dict(lifespan_years=80), expected=dict(lifespan_years=85)))
         p.locator('.ov input').nth(2).fill('90'); put(); clash()
         ok('plan details: the same field changed twice is shown', prof()['lifespan_years'] == 80 and '80' in p.locator('[data-conflict]').inner_text())
         pick('Save mine anyway'); closed(); ok('plan details: mine is saved when I choose it', prof()['lifespan_years'] == 90 and total() == 900000)
-        p.goto('https://lifemap.finance/goals-original'); p.wait_for_selector('main .head'); ok('the old goals grid now opens Goals', p.url.endswith('/goals'))
+        p.goto('https://qa.lifemap.local/goals-original'); p.wait_for_selector('main .head'); ok('the old goals grid now opens Goals', p.url.endswith('/goals'))
         assert not errors, errors
         b.close()
     return done

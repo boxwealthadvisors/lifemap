@@ -62,7 +62,7 @@ html body .box-root .app {display:flex;flex-direction:column;height:100vh;height
 .box-root .app .card>div[style*="minmax(150px"] {display:flex!important;flex-direction:column;align-items:stretch!important;gap:4px!important}
 .box-root .app .card>div[style*="minmax(150px"]>.chart {height:170px;flex:none}
 .box-root .app .legend {gap:8px 14px;font-size:12.5px}
-.box-root .app .card:has(.pchart)>.legend {display:none}
+.box-root .app .card:has(.pchart)>.legend {display:flex;flex-wrap:wrap}
 .box-root .app .empty {padding:28px 16px}
 
 /* Summary: one lead figure, then a short list. Replaces the stack of tiles. */
@@ -198,7 +198,7 @@ html body .box-root .app {display:flex;flex-direction:column;height:100vh;height
  .box-root .app .card .ch .r:has(>.btn:only-child) {margin-left:auto;width:auto}
  .box-root .app .card .ch .seg {flex:1 1 100%}
  .box-root .app .card .ch .seg button {flex:1;white-space:normal;line-height:1.2}
- .box-root .app .card.empty {min-height:0!important;display:none}
+ .box-root .app .card.empty:not(button):not(a):not([role=button]):not(:has(button,a,input,select,textarea,[role=button])) {min-height:0!important;display:none}
  .box-root .app .body:has(.card.empty:only-child) .card.empty {display:grid}
 }
 @media(max-width:339.9px) {
@@ -317,3 +317,73 @@ html[data-text=xl] .box-root .app .btn {white-space:normal}
 html[data-text=xl] .box-root .app :is(.tag,.seg button) {white-space:normal;overflow-wrap:anywhere;min-width:0}
 html[data-text=xl] .box-root .app .seg {flex-wrap:wrap}
 html[data-text=xl] .box-root .app :is(.ch,.row):has(>.tag) {flex-wrap:wrap}
+
+/* Keep financial markers and the explicit web legend accessible without overlapping a small plot. */
+.pannotations {list-style:none;padding:8px;margin:0 0 8px;display:flex;flex-wrap:wrap;gap:6px 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--text)}
+.pannotations li {display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere;font-weight:650}
+.pannotations i {width:9px;height:9px;border-radius:50%;flex:none}
+.box-root .dock button {position:relative}
+.box-root .insurance-gap,.box-root .dock-gap {display:inline-flex;justify-content:center;align-items:center;min-width:22px;min-height:22px;border-radius:999px;background:#ffe4a9;color:#643a03;font-size:12px;font-weight:700;padding:2px 5px}
+.box-root .insurance-gap {margin-inline-start:auto}
+.box-root .dock-gap {position:absolute;top:0;right:4px;min-height:17px;min-width:17px;font-size:10px;padding:1px 3px}
+.box-root .app button.card.empty {width:100%;min-height:64px;padding:14px;display:grid}
+
+/* Staff console: preserve every table cell, control and tab, with labelled card rows
+   on phone and small tablet instead of overflowing desktop grids. */
+[data-pocket-staff] {width:100%;min-width:0;max-width:100%;overflow-wrap:anywhere}
+[data-pocket-staff] :is(.lm-body,.lm-tier,.lm-card,.lm-tblwrap) {width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+[data-pocket-staff] .lm-body {max-width:1200px;margin:auto;padding-inline:clamp(10px,3vw,28px)}
+[data-pocket-staff] .lm-tier {max-width:1200px;padding-inline:clamp(10px,3vw,28px)}
+[data-pocket-staff] :is(button,.lm-tlink,.lm-inp) {min-height:44px;touch-action:manipulation}
+[data-pocket-staff] .lm-iconbtn {min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+[data-pocket-staff] :is(input,select,textarea) {font-size:16px;max-width:100%;box-sizing:border-box}
+[data-pocket-staff] .lm-tlink {display:inline-flex;align-items:center}
+[data-pocket-staff] .lm-topbar .lm-tier0 {flex-wrap:wrap;height:auto;min-height:56px;padding-block:8px;gap:8px;align-items:center}
+[data-pocket-staff] .lm-acts {min-width:0;max-width:100%}
+[data-pocket-staff] .lm-acts>span {flex-wrap:wrap}
+[data-pocket-staff] .lm-tabs {display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,118px),1fr));gap:4px;min-width:0}
+[data-pocket-staff] .lm-tabs button {min-width:0;white-space:normal;padding:8px 6px;overflow-wrap:anywhere}
+[data-pocket-staff] .lm-reghead {padding:12px;align-items:center}
+[data-pocket-staff] .lm-reghead .r {max-width:100%;min-width:0}
+[data-pocket-staff] .lm-reghead .r button {white-space:normal}
+[data-pocket-staff] .lm-inline-form :is(input,select) {flex:1 1 150px;min-width:min(100%,140px)!important;max-width:100%;width:auto!important}
+[data-pocket-staff] .lm-inline-form>span {flex-wrap:wrap}
+[data-pocket-staff] .lm-modal-acts {flex-wrap:wrap}
+[data-pocket-staff] .lm-modal-acts button {flex:1 1 110px;white-space:normal}
+[data-pocket-staff] .lm-modal {width:min(100%,520px);min-width:0}
+[data-pocket-staff] .lm-tblwrap {overflow:auto}
+@media(max-width:1023.9px) {
+ [data-pocket-staff] .lm-tbl,[data-pocket-staff] .lm-tbl tbody {display:block;width:100%;min-width:0}
+ [data-pocket-staff] .lm-tbl thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ [data-pocket-staff] .lm-tbl tr {display:grid;grid-template-columns:minmax(0,1fr);border-bottom:1px solid var(--lm-line);padding:9px 12px}
+ [data-pocket-staff] .lm-tbl td {min-width:0;max-width:none!important;display:block;border:0;padding:5px 0;white-space:normal!important;overflow-wrap:anywhere}
+ [data-pocket-staff] .lm-tbl td[data-col]::before {content:attr(data-col);display:block;color:var(--lm-muted);font-size:11.5px;font-weight:650;line-height:1.3}
+ [data-pocket-staff] .lm-tbl td[data-col="Actions"]::before {content:none}
+ [data-pocket-staff] .lm-tbl td>div[style*="display: flex"] {flex-wrap:wrap;justify-content:flex-start!important}
+ [data-pocket-staff] .lm-tbl tr:has(td.empty) {border:0}
+ [data-pocket-staff] .lm-tbl tr:has(td.empty) td {padding:20px 4px}
+ [data-pocket-staff] .lm-tbl td select {width:100%}
+ [data-pocket-staff] .lm-tbl tr[style*="pointer"] {border:1px solid var(--lm-line);border-radius:10px;margin:8px}
+}
+@media(min-width:600px) and (max-width:1023.9px) {
+ [data-pocket-staff] .lm-tbl tr {grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+ [data-pocket-staff] .lm-tbl td[data-col="Actions"],[data-pocket-staff] .lm-tbl td.empty {grid-column:1/-1}
+}
+@media(max-width:599.9px) {
+ [data-pocket-staff] .lm-acts {margin-left:0}
+ [data-pocket-staff] .lm-reghead .r {margin-left:0;width:100%}
+ [data-pocket-staff] .lm-inline-form :is(input,select) {flex-basis:100%}
+ [data-pocket-staff] .lm-stats {grid-template-columns:minmax(0,1fr)}
+ [data-pocket-staff] .lm-footer .lm-tier {gap:8px}
+ [data-pocket-staff] .lm-disclaimer {overflow-wrap:anywhere}
+}
+.lm-admin-plan {padding-top:48px}
+.lm-admin-plan .lm-admin-plan-bar {height:48px;padding:0 8px;gap:6px}
+.lm-admin-plan .lm-admin-plan-acts {gap:4px}
+.lm-admin-plan-bar button {min-height:44px;padding-inline:8px}
+.lm-admin-plan .box-root {height:calc(100dvh - 48px)}
+html body .lm-admin-plan .box-root .app {height:100%}
+/* Long asset names and large monetary values must wrap, never push a restored legend off-screen. */
+.box-root .app .legend {min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.box-root .app .legend span {min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal;flex-wrap:wrap}
+.box-root .app .legend i {flex:none}

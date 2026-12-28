@@ -44,12 +44,18 @@ await build(mergeConfig(base, {
       if (file === 'src/main.jsx') return `import '/mobile-android/exports.js'\n${code}`
       if (file === 'src/components/box/BoxShell.jsx') {
         return "import Pocket, { shortTab } from '/mobile-android/Pocket.jsx'\n" + edit(code, file, [
-          ['<aside className="side">', '<Pocket current={pageKey} go={go} view={view} switchView={setViewMode} owned={owned} loading={authLoading} /><aside className="side">'],
+          ['<aside className="side">', '<Pocket current={pageKey} go={go} view={view} switchView={setViewMode} owned={owned} loading={authLoading} insuranceGaps={insGaps} /><aside className="side">'],
           ['const { user, logout } = useAuth()', 'const { user, logout, loading: authLoading } = useAuth()'],
           ['setMenuOpen((o) => !o) }}>▾</button>', 'setMenuOpen((o) => !o) }}><BoxIcon name="user" /></button>'],
           ["'Save my plan'", "owned ? 'Save' : 'Sign in'"], ["'Saving…'", "'Saving'"],
           ['type="button" role="tab" className', 'type="button" role="tab" aria-selected={tab === t.k} aria-label={t.n} className'],
           ['{t.n}{t.adv ? <span className="adv">ADVISOR</span> : null}', '{shortTab(pageKey, t)}'],
+        ])
+      }
+      if (file === 'src/components/LifemapChrome.jsx') {
+        return "import { useStaffCards } from '/mobile-android/staff.js'\n" + edit(code, file, [
+          ['export function LifemapAdminShell({ title, kicker, actions, children }) {', 'export function LifemapAdminShell({ title, kicker, actions, children }) {\n  const staffRef = useStaffCards()'],
+          ['<div className="lm-shell">', '<div className="lm-shell" data-pocket-staff ref={staffRef}>'],
         ])
       }
       if (file === 'src/components/box/BoxBits.jsx') {

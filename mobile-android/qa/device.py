@@ -46,19 +46,24 @@ class Page:
                 tabs = json.load(urllib.request.urlopen(f'http://127.0.0.1:{CDP}/json', timeout=3))
                 t = next(t for t in tabs if t['type'] == 'page' and '/privacy' not in t['url'].replace('/privacy-data', ''))
                 self.ws = websocket.create_connection(t['webSocketDebuggerUrl'], suppress_origin=True, timeout=15)
-                if self.js("!!document.querySelector('.box-root .dock, .lm-unreachable')"): return self
+                if self.js("!!document.querySelector('.box-root .dock, .lm-unreachable')",retry=False): return self
             except Exception: pass
             time.sleep(.4)
         raise RuntimeError('page did not come up')
     n = 0
-    def js(self, code):
-        self.n += 1
-        self.ws.send(json.dumps(dict(id=self.n, method='Runtime.evaluate', params=dict(expression=code, awaitPromise=True, returnByValue=True))))
-        while True:
-            m = json.loads(self.ws.recv())
-            if m.get('id') == self.n:
-                if 'exceptionDetails' in m['result']: raise RuntimeError(str(m['result']['exceptionDetails'])[:400])
-                return m['result']['result'].get('value')
+    def js(self, code, retry=True):
+        try:
+            self.n += 1
+            self.ws.send(json.dumps(dict(id=self.n, method='Runtime.evaluate', params=dict(expression=code, awaitPromise=True, returnByValue=True))))
+            while True:
+                m = json.loads(self.ws.recv())
+                if m.get('id') == self.n:
+                    if 'exceptionDetails' in m['result']: raise RuntimeError(str(m['result']['exceptionDetails'])[:400])
+                    return m['result']['result'].get('value')
+        except (OSError,AttributeError,websocket.WebSocketConnectionClosedException):
+            if not retry: raise
+            self.attach()
+            return self.js(code,retry=False)
     def wait(self, code, secs=12):
         end = time.time() + secs
         while time.time() < end:
@@ -97,10 +102,10 @@ def type_(find, text):
     p.tap(find); sh("input text '" + text.replace(' ', '%s') + "'"); time.sleep(.3)
 def start(): sh('input keyevent WAKEUP; wm dismiss-keyguard; svc power stayon true'); sh(f'am start -W -n {PKG}/{ACT}'); p.attach(); time.sleep(.6)
 def key(k): sh(f'input keyevent {k}'); time.sleep(.6)
-def goto(path): p.js(f"location.href='https://lifemap.finance{path}'"); time.sleep(.3); p.wait("document.readyState==='complete'&&location.pathname===%r&&!!document.querySelector('.box-root main .head')" % path); time.sleep(.35)
+def goto(path): p.js(f"location.href='https://qa.lifemap.local{path}'"); time.sleep(.3); p.wait("document.readyState==='complete'&&location.pathname===%r&&!!document.querySelector('.box-root main .head')" % path); time.sleep(.35)
 def view(v): p.js(f"localStorage.setItem('lifemap_view','{v}')")
 def focused(): return sh('dumpsys window | grep mCurrentFocus')
-def signed_in(): return p.js("!document.querySelector('.welcome')")
+def signed_in(): return p.js("!!document.querySelector('.box-root .dock')&&!document.querySelector('.welcome,.lm-unreachable,.lm-modal')")
 def network(on):  # Android 8 has no airplane-mode command
     if int(sh('getprop ro.build.version.sdk') or 35) >= 30: return sh(f"cmd connectivity airplane-mode {'disable' if on else 'enable'}")
     sh('; '.join(f"svc {n} {'enable' if on else 'disable'}" for n in ('wifi', 'data')))
@@ -125,7 +130,7 @@ def sweep(tag, shots=(), paths=ROUTES):
 
 
 def signin(email='planner@example.test'):
-    sh(f'pm clear {PKG}'); adb('reverse', 'tcp:4410', 'tcp:4410'); start()
+    sh(f'pm clear {PKG}'); adb('reverse', 'tcp:4410', 'tcp:'+str(urlparse(LOCAL).port)); start()
     shot('guest')
     p.tap(Q('.welcome .btn')); type_(Q('#login-identifier'), email); type_(Q('#login-password'), PASSWORD)
     shot('signin-keyboard'); key('ENTER'); p.wait("!!document.querySelector('#login-otp')")
@@ -137,7 +142,7 @@ def signin(email='planner@example.test'):
 
 def quick():
     """Reuse a session without typing it, for matrix devices where sign-in was already covered."""
-    sh(f'pm clear {PKG}'); adb('reverse', 'tcp:4410', 'tcp:4410'); start()
+    sh(f'pm clear {PKG}'); adb('reverse', 'tcp:4410', 'tcp:'+str(urlparse(LOCAL).port)); start()
     p.js("LifeMapNative.write('authToken','%s')" % token('planner@example.test')); p.js('location.reload()'); time.sleep(1); p.wait("!!document.querySelector('.box-root .dock')&&!document.querySelector('.welcome')")
 
 
@@ -145,10 +150,32 @@ def run(part):
     if part == 'signin': signin()
     elif part == 'quick': quick()
     elif part == 'disk':
-        t = p.js("JSON.parse(LifeMapNative.read()).authToken"); sh('sync'); adb('root'); time.sleep(1.5); adb('wait-for-device'); adb('reverse', 'tcp:4410', 'tcp:4410')
+        t = p.js("JSON.parse(LifeMapNative.read()).authToken"); sh('sync'); adb('root'); time.sleep(1.5); adb('wait-for-device'); adb('reverse', 'tcp:4410', 'tcp:'+str(urlparse(LOCAL).port))
         ok('root can see the app files', 'shared_prefs' in sh(f'ls /data/data/{PKG}'))
         ok('no readable token anywhere in app files', not sh(f"grep -rlE '{t[:30]}|{t[-30:]}' /data/data/{PKG} 2>/dev/null"))
         ok('encrypted session file exists', 'authToken' in sh(f'cat /data/data/{PKG}/shared_prefs/session.xml')); p.attach()
+    elif part == 'parity':
+        goto('/')
+        p.wait("document.querySelectorAll('.pannotations li').length===2")
+        ok('Freedom Plan value markers are visible', p.js("document.querySelectorAll('.pannotations li').length===2"))
+        ok('Freedom Plan legend is visible', p.js("document.querySelector('main .legend').checkVisibility()"))
+        ok('Expense dock label matches web', p.js("[...document.querySelectorAll('.dock button')].some(b=>b.textContent.trim()==='Expenses')"))
+        p.js("LifeMapNative.write('authToken','%s')" % token('new@example.test'))
+        goto('/insurance');p.wait("document.querySelector('#user .nm')?.textContent.includes('New Person') && !document.querySelector('#saveplan')?.disabled")
+        p.tap("document.querySelector('.dock button:last-child')")
+        p.wait("!!document.querySelector('.pocket-sheet[open] .insurance-gap')")
+        ok('Insurance badge shows two actual gaps', p.js("document.querySelector('.pocket-sheet .insurance-gap').textContent.trim()==='2'"))
+        p.tap(TXT('Done'));p.tap("document.querySelector('#tabs button:last-child')")
+        p.tap(Q('button.card.empty'));p.wait("!!document.querySelector('.ov .modal')")
+        ok('Add policy empty card opens its form by tap', True);p.tap(Q('.ov .x'))
+        p.js("LifeMapNative.write('authToken','')");goto('/')
+        p.wait("!!document.querySelector('.welcome')")
+        for n in range(2):
+            p.tap(Q('#umenu'));p.tap(TXT('Sign in','#menu button'));p.wait("!!document.querySelector('#login-password')")
+            p.tap(Q('.lm-modal button[aria-label=Close]'))
+            p.wait("!document.querySelector('.lm-modal')")
+        ok('Sign-in modal reopens after two closes', True)
+        p.js("LifeMapNative.write('authToken','%s')" % token('planner@example.test'));goto('/')
     elif part == 'sweep': sweep(f'portrait', ('/', '/assets', '/goals', '/loans', '/expenses'))
     elif part == 'land': rotate(1); sweep('landscape', ('/', '/assets', '/expenses')); rotate(0)
     elif part == 'fonts':
@@ -247,7 +274,7 @@ def run(part):
         # Kept-alive sockets outlive the removed tunnel, so restart the app with the server gone.
         sh(f'am force-stop {PKG}'); adb('reverse', '--remove', 'tcp:4410'); start(); p.wait("!!document.querySelector('.lm-unreachable')"); shot('noserver')
         ok('server unreachable at start: signed in, plan not shown as empty', p.js("JSON.parse(LifeMapNative.read()).authToken?.length>20 && !document.querySelector('#saveplan')"))
-        adb('reverse', 'tcp:4410', 'tcp:4410'); p.tap(TXT('Try again')); p.wait("!!document.querySelector('.box-root .dock')"); time.sleep(.5); ok('Try again reopens the plan without signing in', signed_in())
+        adb('reverse', 'tcp:4410', 'tcp:'+str(urlparse(LOCAL).port)); p.tap(TXT('Try again')); p.wait("!!document.querySelector('.box-root .dock')"); time.sleep(.5); ok('Try again reopens the plan without signing in', signed_in())
     elif part == 'death':
         goto('/goals'); key('HOME'); time.sleep(1); old = sh(f'pidof {PKG}'); sh(f'am kill {PKG}'); time.sleep(1); gone = sh(f'pidof {PKG}'); start()
         ok('Android killing the app in the background keeps session and screen', old and not gone and signed_in() and p.js("location.pathname") == '/goals', f'before={old} after={gone!r}')
@@ -284,7 +311,7 @@ def run(part):
 
 print(LABEL, 'API', sh('getprop ro.build.version.sdk'), sh('wm size'), sh('wm density'), re.findall(r'\(com.*?\)', sh('dumpsys webviewupdate | grep "Current WebView package"')))
 if LABEL == 'fold': sh('input keyevent SLEEP; sleep 2; input keyevent WAKEUP'); time.sleep(2)  # the fold emulator can leave both panels off
-if not {'signin', 'quick'} & set(PARTS): adb('reverse', 'tcp:4410', 'tcp:4410'); start()
+if not {'signin', 'quick'} & set(PARTS): adb('reverse', 'tcp:4410', 'tcp:'+str(urlparse(LOCAL).port)); start()
 for part in PARTS:
     try: run(part)
     except Exception as e:

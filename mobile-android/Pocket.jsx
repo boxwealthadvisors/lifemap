@@ -6,7 +6,7 @@ import BoxIcon from '../src/components/box/BoxIcons'
 import './pocket.css'
 
 const pages = BOX_NAV.flatMap(([, entries]) => entries)
-const primary = { fp: 'Plan', assets: 'Assets', goals: 'Goals', expenses: 'Budget' }
+const primary = { fp: 'Plan', assets: 'Assets', goals: 'Goals', expenses: 'Expenses' }
 const groups = [['Your plan', ['work', 'loans', 'insurance']], ['You', ['profile', 'assumptions', 'privacy']]]
 // Section names short enough to show every tab at once on a cover screen. Full names stay in aria-label and the page heading.
 const SHORT = {
@@ -72,7 +72,7 @@ function toggleRow(row) {
   row.querySelector('[data-role=title]')?.setAttribute('aria-expanded', String(open))
 }
 
-export default function Pocket({ current, go, view, switchView, owned, loading }) {
+export default function Pocket({ current, go, view, switchView, owned, loading, insuranceGaps = 0 }) {
   const [online, setOnline] = useState(navigator.onLine)
   const [ask, setAsk] = useState(null)
   const sheet = useRef(null)
@@ -193,6 +193,7 @@ export default function Pocket({ current, go, view, switchView, owned, loading }
   const item = ([key, label, icon, path], short) => (
     <button type="button" key={key} aria-current={key === current ? 'page' : undefined} onClick={() => { sheet.current.close(); go(path) }}>
       <BoxIcon name={icon} /><span>{short ? primary[key] : label}</span>
+      {key === 'insurance' && owned && insuranceGaps > 0 ? <span className="insurance-gap" aria-label={insuranceGaps + ' coverage gaps'}>{insuranceGaps}</span> : null}
     </button>
   )
   return <>
@@ -201,6 +202,7 @@ export default function Pocket({ current, go, view, switchView, owned, loading }
       {pages.filter(([key]) => primary[key]).map((p) => item(p, true))}
       <button type="button" aria-haspopup="dialog" aria-current={!primary[current] ? 'page' : undefined} onClick={() => sheet.current.showModal()}>
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">{[5, 12, 19].map((x) => <circle key={x} cx={x} cy="12" r="2" />)}</svg><span>More</span>
+        {owned && insuranceGaps > 0 ? <span className="dock-gap" aria-label={insuranceGaps + ' insurance coverage gaps'}>{insuranceGaps}</span> : null}
       </button>
     </nav>
     {!owned && !loading ? (

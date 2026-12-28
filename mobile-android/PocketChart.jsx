@@ -12,7 +12,7 @@ function niceTicks(high) {
   return ticks
 }
 
-export default function PocketChart({ ages, series, markers, yFmt = amt, xFmt }) {
+export default function PocketChart({ ages, series, markers, points, yFmt = amt, xFmt }) {
   const box = useRef(null)
   const id = useId()
   const [size, setSize] = useState({ w: 300, h: 220 })
@@ -30,7 +30,8 @@ export default function PocketChart({ ages, series, markers, yFmt = amt, xFmt })
   const at = Math.min(picked, xs.length - 1)
   const { w, h } = size
   const name = (x) => (x > 1900 ? String(x) : xFmt ? xFmt(x) : `Age ${x}`)
-  const values = lines.flatMap((s) => (s.v || []).filter(Number.isFinite))
+  const annotations = (points || []).filter((p) => p && Number.isFinite(p.y) && Number(p.x) >= xs[0] && Number(p.x) <= xs.at(-1))
+  const values = [...lines.flatMap((s) => (s.v || []).filter(Number.isFinite)), ...annotations.map((p) => p.y)]
   const ticks = niceTicks(Math.max(0, ...values))
   const high = ticks.at(-1) || 1
   const pins = (markers || []).filter((m) => m && Number(m.x) >= xs[0] && Number(m.x) <= xs.at(-1)).sort((a, b) => a.x - b.x)
@@ -71,6 +72,7 @@ export default function PocketChart({ ages, series, markers, yFmt = amt, xFmt })
           <div key={s.name}><i style={s.dash ? { borderTop: `3px dashed ${s.color}` } : { background: s.color }} className={s.dash ? 'dash' : ''} /><span>{s.name}</span><b>{yFmt(s.v?.[at])}</b></div>
         ))}
       </div>
+      {annotations.length > 0 && <ul className="pannotations" aria-label="Key values">{annotations.map((p, i) => <li key={i}><i style={{ background: p.color || '#003C8F' }} /><span>{p.label}</span></li>)}</ul>}
       <div className="pplot" ref={box}>
         <svg width={w} height={h} role="slider" tabIndex={0} aria-label="Explore the chart by year" aria-describedby={id}
           aria-valuemin={xs[0]} aria-valuemax={xs.at(-1)} aria-valuenow={xs[at]} aria-valuetext={`${name(xs[at])}: ${reading}`}
@@ -87,6 +89,7 @@ export default function PocketChart({ ages, series, markers, yFmt = amt, xFmt })
           {labels.map((i) => <text key={i} className="paxis" x={X(i)} y={h - 6} textAnchor={i === 0 ? 'start' : i === xs.length - 1 ? 'end' : 'middle'}>{name(xs[i])}</text>)}
           <line className="pcursor" x1={X(at)} x2={X(at)} y1={T - 4} y2={h - B} />
           {lines.map((s) => <circle key={s.name} cx={X(at)} cy={Y(Math.max(0, s.v?.[at]))} r="5" fill={s.color} className="pdot" />)}
+          {annotations.map((p, i) => <circle key={i} cx={X(near(Number(p.x)))} cy={Y(p.y)} r="5" fill={p.color || '#003C8F'} className="pdot" />)}
           {placed.map((m) => <g key={m.n}><circle cx={m.px} cy={m.row * 21 + 11} r="9.5" fill={m.tc || m.color} /><text className="ppin" x={m.px} y={m.row * 21 + 15} textAnchor="middle">{m.n}</text></g>)}
         </svg>
       </div>

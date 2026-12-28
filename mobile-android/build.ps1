@@ -1,11 +1,13 @@
 # Normal debug APK:  .\mobile-android\build.ps1
 # Emulator QA APK:   .\mobile-android\build.ps1 -Qa   (separate package, local synthetic backend, never share it as the app)
-param([switch]$Qa)
+param([switch]$Qa, [string]$Python='')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location $PSScriptRoot
 try {
-$version='0.8'
+$version=[regex]::Match((Get-Content app/build.gradle -Raw),"versionName '([^']+)'").Groups[1].Value
+if(!$version){throw 'APK version missing'}
+if(!$Python){$Python=if(Test-Path "$HOME\anaconda3\python.exe"){"$HOME\anaconda3\python.exe"}else{'python'}}
 $q="$HOME\Downloads\LifeMap-Android-QA"
 $studio='C:\Program Files\Android\Android Studio'
 $j="$studio\jbr\bin"
@@ -21,19 +23,23 @@ if($Qa){ node mobile-android/build-web.mjs --qa } else { node mobile-android/bui
 Set-Location $PSScriptRoot
 if(!(Test-Path $web)){ throw "Web bundle missing: $web" }
 $key="$q\local-debug.jks"
-if(!(Test-Path $key)){
- & "$j\keytool.exe" -genkeypair -alias androiddebugkey -keystore $key -storepass android -keypass android -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 3650
-}
+if(!(Test-Path $key)){throw 'Existing preview signing key missing; never silently replace a key registered for Google sign-in'}
 $sdkDir=($sdk -replace '\\','/')
 Set-Content -Path local.properties -Value "sdk.dir=$sdkDir" -Encoding ascii
 $env:JAVA_HOME=$studio+'\jbr'
 $env:ANDROID_HOME=$sdk
 $env:ANDROID_SDK_ROOT=$sdk
-if(Test-Path '.\gradlew.bat'){ & .\gradlew.bat $task }
-else { & $gradleBat -p $PSScriptRoot $task }
+if(Test-Path '.\gradlew.bat'){ & .\gradlew.bat ':app:clean' $task --rerun-tasks --no-build-cache }
+else { & $gradleBat -p $PSScriptRoot ':app:clean' $task --rerun-tasks --no-build-cache }
 if(!(Test-Path $built)){ throw "Gradle did not produce $built" }
+# A launcher manifest alone is not enough: assert the actual native classes are defined in DEX.
+& $Python -X utf8 qa/verify_apk.py $built
+$cert=& $apkSigner verify --print-certs $built
+$cert
+$badging=& $aapt dump badging $built
+if(!($badging -match [regex]::Escape("package: name='$id'")) -or !($badging -match [regex]::Escape("versionName='$version'"))){throw 'Unexpected package or version'}
+if(!($badging -match "launchable-activity: name='finance.lifemap.pocket.MainActivity'")){throw 'Native launcher missing'}
+$badging | Select-String 'package:|^sdkVersion|targetSdkVersion|launchable-activity'
 Copy-Item -Force $built $apk
-& $apkSigner verify --print-certs $apk
-& $aapt dump badging $apk | Select-String 'package:|^sdkVersion|targetSdkVersion|launchable-activity'
 Get-FileHash $apk | Format-List
 } finally { Pop-Location }

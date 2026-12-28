@@ -39,7 +39,7 @@ def new_asset_survives_stale_edit(apk, tok_of):
         x = b.new_context(viewport=dict(width=390, height=844), is_mobile=True, has_touch=True, service_workers='block')
         x.add_init_script(BRIDGE); x.add_init_script(f"LifeMapNative.write('authToken','{t}')")
         p = x.new_page(); p.set_default_timeout(8000); p.route('**/*', handler(apk, {}))
-        p.goto('https://lifemap.finance/assets'); p.wait_for_selector('main .head'); p.locator('#tabs button').last.tap()
+        p.goto('https://qa.lifemap.local/assets'); p.wait_for_selector('main .head'); p.locator('#tabs button').last.tap()
         code, _ = call('POST', '/financial/asset', dict(name='Second', tag='Investment', current_value=100), t)
         p.locator('td[data-role=title]').first.tap(); p.locator('td .link').first.tap()
         p.locator('.ov .f').nth(3).locator('input').fill('600'); p.locator('.ov .btn.pri').tap()

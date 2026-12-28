@@ -28,7 +28,7 @@ def run(apk, w, h, shots):
             x.add_init_script(BRIDGE); x.add_init_script(f"if(!sessionStorage.started){{sessionStorage.started=1;localStorage.setItem('lifemap_view','advisor');" + (f"LifeMapNative.write('authToken','{t}')" if w < 1000 else f"localStorage.setItem('authToken','{t}')") + '}')
             p = x.new_page(); p.set_default_timeout(8000); p.route('**/*', handler(apk, {}))
             def text(path, tab=0):
-                p.goto('https://lifemap.finance' + path); p.wait_for_selector('main .head', state='attached')
+                p.goto('https://qa.lifemap.local' + path); p.wait_for_selector('main .head', state='attached')
                 p.evaluate("i=>document.querySelectorAll('#tabs button')[i]?.click()", tab); p.wait_for_timeout(350)
                 if shots and tab == 0: p.screenshot(path=str(Path(shots) / f'{w}-{name}-{path.strip("/") or "plan"}.png'))
                 if w < 1000: bad.extend(f'{name} {path} {e}' for e in p.evaluate(CHECK))
@@ -42,9 +42,9 @@ def run(apk, w, h, shots):
             ok(f'dashboard says {left} is left', left in plan); ok(f'goals say {left}', left in goals); ok(f'budget says {left}', left in budget)
             ok(f'loans page says {month} a month', month in loans); ok(f'budget says {month}', month in budget)
             ok('share of income', f'₹{round(year / 12000)} goes to loan' in loans.replace('\n', ' '))
-            ok('the difference from the EMI is explained only when there is one', (p.goto('https://lifemap.finance/loans'), p.wait_for_selector('main .head', state='attached'), p.wait_for_timeout(300), p.locator('[data-loan-flow]').count())[-1] == int(uneven))
+            ok('the difference from the EMI is explained only when there is one', (p.goto('https://qa.lifemap.local/loans'), p.wait_for_selector('main .head', state='attached'), p.wait_for_timeout(300), p.locator('[data-loan-flow]').count())[-1] == int(uneven))
             if uneven: ok('12-month total on the loan card', inr(year) in loans)
-            rows = p.goto('https://lifemap.finance/') and (p.wait_for_selector('main .head', state='attached'), p.evaluate("[...document.querySelectorAll('#tabs button')].find(b=>/year/i.test(b.textContent))?.click()"), p.wait_for_timeout(300), p.evaluate("[...document.querySelectorAll('table.t tbody tr')].slice(0,1).map(r=>r.innerText)"))[-1]
+            rows = p.goto('https://qa.lifemap.local/') and (p.wait_for_selector('main .head', state='attached'), p.evaluate("[...document.querySelectorAll('#tabs button')].find(b=>/year/i.test(b.textContent))?.click()"), p.wait_for_timeout(300), p.evaluate("[...document.querySelectorAll('table.t tbody tr')].slice(0,1).map(r=>r.innerText)"))[-1]
             print(' ', w, name, 'left', left, 'loans', month, 'first year row', repr(rows[0]) if rows else 'none')
             ok('year-by-year table', rows and (w < 1000 or {1000: '₹1,000', 600000: '₹6 lakh', 240000: '₹2.4 lakh'}[year] == rows[0].split('\t')[3]))
             x.close()
